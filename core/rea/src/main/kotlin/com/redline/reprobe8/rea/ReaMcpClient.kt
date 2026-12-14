@@ -72,8 +72,13 @@ class ReaMcpClient(
             method = "notifications/initialized",
             params = buildJsonObject {},
         )
-        if (notification is McpResult.Failure) return notification
-        return listTools()
+        if (notification is McpResult.Failure) {
+            clearSession()
+            return notification
+        }
+        val tools = listTools()
+        if (tools is McpResult.Failure) clearSession()
+        return tools
     }
 
     fun listTools(): McpResult<List<McpTool>> {
@@ -271,6 +276,12 @@ class ReaMcpClient(
                 if (!responseSession.isNullOrBlank()) sessionId = responseSession
                 if (!response.isSuccessful) {
                     val text = response.body.string().take(300)
+                    if (response.code == 404 && method != "initialize" && (initialized || sessionId != null)) {
+                        clearSession()
+                        return McpResult.Failure(
+                            "REA session expired (HTTP 404); reconnect to start a new MCP session.",
+                        )
+                    }
                     return McpResult.Failure(
                         "REA HTTP ${response.code}${if (text.isNotBlank()) ": $text" else ""}",
                     )

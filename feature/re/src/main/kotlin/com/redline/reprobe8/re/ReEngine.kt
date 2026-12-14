@@ -109,6 +109,7 @@ object ReEngine {
                 else -> null
             }
             add(0, 4, "format", format)
+            if (format == null) return fields
             val little = elfData == 1
             fun u16(o: Int) = if (little) bytes.u16le(o) else bytes.u16be(o)
             fun u32(o: Int) = if (little) bytes.u32le(o) else bytes.u32be(o)
@@ -193,9 +194,19 @@ object ReEngine {
             add(32, 4, "file_size", bytes.u32le(32)?.toString())
             add(36, 4, "header_size", bytes.u32le(36)?.toString())
             add(56, 4, "string_ids_size", bytes.u32le(56)?.toString())
+            add(60, 4, "string_ids_off", bytes.u32le(60)?.let { "0x${hex(it, 8)}" })
             add(64, 4, "type_ids_size", bytes.u32le(64)?.toString())
-            add(76, 4, "method_ids_size", bytes.u32le(76)?.toString())
-            add(80, 4, "class_defs_size", bytes.u32le(80)?.toString())
+            add(68, 4, "type_ids_off", bytes.u32le(68)?.let { "0x${hex(it, 8)}" })
+            add(72, 4, "proto_ids_size", bytes.u32le(72)?.toString())
+            add(76, 4, "proto_ids_off", bytes.u32le(76)?.let { "0x${hex(it, 8)}" })
+            add(80, 4, "field_ids_size", bytes.u32le(80)?.toString())
+            add(84, 4, "field_ids_off", bytes.u32le(84)?.let { "0x${hex(it, 8)}" })
+            add(88, 4, "method_ids_size", bytes.u32le(88)?.toString())
+            add(92, 4, "method_ids_off", bytes.u32le(92)?.let { "0x${hex(it, 8)}" })
+            add(96, 4, "class_defs_size", bytes.u32le(96)?.toString())
+            add(100, 4, "class_defs_off", bytes.u32le(100)?.let { "0x${hex(it, 8)}" })
+            add(104, 4, "data_size", bytes.u32le(104)?.toString())
+            add(108, 4, "data_off", bytes.u32le(108)?.let { "0x${hex(it, 8)}" })
             return fields
         }
         if (bytes.startsWith(0x25, 0x50, 0x44, 0x46, 0x2D)) {
@@ -314,7 +325,8 @@ object ReEngine {
     }
 
     private fun ByteArray.ascii(offset: Int, length: Int): String? {
-        if (offset < 0 || offset + length > size || length <= 0) return null
+        if (offset < 0 || length <= 0) return null
+        if (offset.toLong() + length.toLong() > size.toLong()) return null
         return String(this, offset, length, Charsets.US_ASCII)
     }
 

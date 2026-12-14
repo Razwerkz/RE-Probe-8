@@ -142,7 +142,6 @@ class LlmClient(
             completed = true
             val contentStr = content.toString()
             val reasoningStr = reasoning.toString()
-            val truncated = contentStr.isEmpty() && reasoningStr.isNotEmpty()
             val calls = toolCallBuilders.map { (index, builder) ->
                 LlmToolCall(
                     id = builder.id.ifBlank { "call_$index" },
@@ -152,6 +151,7 @@ class LlmClient(
                     ),
                 )
             }
+            val truncated = contentStr.isEmpty() && reasoningStr.isNotEmpty() && calls.isEmpty()
             trySend(
                 ChatStreamEvent.Completed(
                     finishReason = finishReason,
@@ -191,7 +191,7 @@ class LlmClient(
                     val functionName = function?.name
                     val functionArguments = function?.arguments
                     if (!functionName.isNullOrBlank()) builder.name += functionName
-                    if (!functionArguments.isNullOrBlank()) {
+                    if (!functionArguments.isNullOrEmpty()) {
                         builder.arguments.append(functionArguments)
                     }
                     trySend(

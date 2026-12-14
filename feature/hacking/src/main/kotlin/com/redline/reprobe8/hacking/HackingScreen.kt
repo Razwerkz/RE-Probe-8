@@ -49,6 +49,7 @@ import com.redline.reprobe8.agent.tools.ProbeToolSpec
 import com.redline.reprobe8.agent.tools.ToolRisk
 import com.redline.reprobe8.llm.LlmClientApi
 import com.redline.reprobe8.plugin.theme.ReProbeColors
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.launch
 
@@ -166,6 +167,7 @@ fun HackingScreen(client: LlmClientApi, modifier: Modifier = Modifier) {
             },
             modifier = Modifier.fillMaxWidth(),
             singleLine = true,
+            enabled = !agentRunning,
             label = {
                 Text("SCOPE TARGETS (COMMA SEPARATED)", style = MaterialTheme.typography.labelSmall)
             },
@@ -179,6 +181,7 @@ fun HackingScreen(client: LlmClientApi, modifier: Modifier = Modifier) {
             },
             modifier = Modifier.fillMaxWidth(),
             singleLine = true,
+            enabled = !agentRunning,
             label = {
                 Text("AUTHORIZATION REFERENCE", style = MaterialTheme.typography.labelSmall)
             },
@@ -188,6 +191,7 @@ fun HackingScreen(client: LlmClientApi, modifier: Modifier = Modifier) {
             Checkbox(
                 checked = confirmed,
                 onCheckedChange = { confirmed = it },
+                enabled = !agentRunning,
             )
             Spacer(Modifier.width(6.dp))
             Text(
@@ -222,7 +226,7 @@ fun HackingScreen(client: LlmClientApi, modifier: Modifier = Modifier) {
                     agentError = null
                 }
             },
-            enabled = confirmed,
+            enabled = confirmed && !agentRunning,
         ) {
             Text(
                 text = "CREATE SCOPED SESSION",
@@ -236,6 +240,7 @@ fun HackingScreen(client: LlmClientApi, modifier: Modifier = Modifier) {
             EngagementCard(
                 session = activeSession,
                 status = sessionStatus,
+                approveEnabled = !agentRunning,
                 onApprove = {
                     activeSession.approve()
                     sessionStatus = activeSession.status
@@ -292,24 +297,31 @@ fun HackingScreen(client: LlmClientApi, modifier: Modifier = Modifier) {
                         agentResult = null
                         agentError = null
                         scope.launch {
-                            val result = agent.run(
-                                session = activeSession,
-                                objective = objective.trim(),
-                                onLog = { line -> agentLogs = agentLogs + line },
-                                requestApproval = { request ->
-                                    val deferred = CompletableDeferred<Boolean>()
-                                    pendingApproval = request
-                                    approvalDeferred = deferred
-                                    try {
-                                        deferred.await()
-                                    } finally {
-                                        pendingApproval = null
-                                        approvalDeferred = null
-                                    }
-                                },
-                            )
-                            agentResult = result
-                            agentRunning = false
+                            try {
+                                val result = agent.run(
+                                    session = activeSession,
+                                    objective = objective.trim(),
+                                    onLog = { line -> agentLogs = agentLogs + line },
+                                    requestApproval = { request ->
+                                        val deferred = CompletableDeferred<Boolean>()
+                                        pendingApproval = request
+                                        approvalDeferred = deferred
+                                        try {
+                                            deferred.await()
+                                        } finally {
+                                            pendingApproval = null
+                                            approvalDeferred = null
+                                        }
+                                    },
+                                )
+                                agentResult = result
+                            } catch (error: CancellationException) {
+                                throw error
+                            } catch (error: Exception) {
+                                agentError = "Agent failed: ${error.message ?: error::class.simpleName}"
+                            } finally {
+                                agentRunning = false
+                            }
                         }
                     }
                 }
@@ -449,6 +461,11 @@ fun HackingScreen(client: LlmClientApi, modifier: Modifier = Modifier) {
                         style = MaterialTheme.typography.bodySmall,
                         color = ReProbeColors.TextPrimary,
                     )
+                    Text(
+                        text = "Engagement scope: ${request.scopeTargets.joinToString()}",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = ReProbeColors.TextSecondary,
+                    )
                     Spacer(Modifier.height(4.dp))
                     Text(
                         text = "Arguments: ${request.call.function.arguments}",
@@ -571,6 +588,7 @@ private fun SkillRow(skill: Skill, onRead: () -> Unit) {
 private fun EngagementCard(
     session: EngagementSession,
     status: EngagementStatus?,
+    approveEnabled: Boolean,
     onApprove: () -> Unit,
     onAbort: () -> Unit,
 ) {
@@ -613,7 +631,7 @@ private fun EngagementCard(
             Spacer(Modifier.height(8.dp))
             when (displayStatus) {
                 EngagementStatus.AWAITING_APPROVAL -> {
-                    Button(onClick = onApprove) {
+                    Button(onClick = onApprove, enabled = approveEnabled) {
                         Text(
                             text = "APPROVE ENGAGEMENT",
                             style = MaterialTheme.typography.labelMedium,

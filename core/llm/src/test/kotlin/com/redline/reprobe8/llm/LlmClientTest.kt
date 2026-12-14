@@ -22,6 +22,7 @@ import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Assert.fail
 import org.junit.Before
@@ -395,6 +396,69 @@ class LlmClientTest {
         val toolMessage = messages[3].jsonObject
         assertEquals("tool", toolMessage.getValue("role").jsonPrimitive.content)
         assertEquals("old_call", toolMessage.getValue("tool_call_id").jsonPrimitive.content)
+    }
+
+    @Test
+    fun `streamChat preserves whitespace-only tool argument fragments`() = runBlocking {
+        server.enqueue(
+            sseResponse(
+                """{"choices":[{"delta":{"tool_calls":[{"index":0,"id":"call_ws","type":"function","function":{"name":"echo","arguments":"{\"text\":\"hello"}}]}}]}""",
+                """{"choices":[{"delta":{"tool_calls":[{"index":0,"function":{"arguments":" "}}]}}]}""",
+                """{"choices":[{"delta":{"tool_calls":[{"index":0,"function":{"arguments":"world\"}"}}]}}]}""",
+                """{"choices":[{"delta":{},"finish_reason":"tool_calls"}]}""",
+                "[DONE]",
+            ),
+        )
+        val events = client.streamChat(
+            ChatRequest(
+                model = "Qwen3.5-4B-IQ4_NL",
+                messages = listOf(ChatMessage.user("echo")),
+                tools = listOf(
+                    LlmToolSpec(
+                        function = LlmFunctionSpec(
+                            name = "echo",
+                            description = "echo",
+                            parameters = buildJsonObject { put("type", "object") },
+                        ),
+                    ),
+                ),
+            ),
+        ).toList()
+        val deltas = events.filterIsInstance<ChatStreamEvent.ToolCallDelta>()
+        assertEquals(listOf(" ", "world\"}"), deltas.drop(1).map { it.argumentsDelta })
+        val completed = events.filterIsInstance<ChatStreamEvent.Completed>().single()
+        assertEquals("""{"text":"hello world"}""", completed.toolCalls.single().function.arguments)
+    }
+
+    @Test
+    fun `reasoning plus tool calls is not reported as truncated`() = runBlocking {
+        server.enqueue(
+            sseResponse(
+                """{"choices":[{"delta":{"reasoning_content":"thinking"}}]}""",
+                """{"choices":[{"delta":{"tool_calls":[{"index":0,"id":"call_1","function":{"name":"usb.descriptors","arguments":"{}"}}]}}]}""",
+                """{"choices":[{"delta":{},"finish_reason":"tool_calls"}]}""",
+                "[DONE]",
+            ),
+        )
+        val events = client.streamChat(
+            ChatRequest(
+                model = "Qwen3.5-4B-IQ4_NL",
+                messages = listOf(ChatMessage.user("run")),
+                tools = listOf(
+                    LlmToolSpec(
+                        function = LlmFunctionSpec(
+                            name = "usb.descriptors",
+                            description = "usb",
+                            parameters = buildJsonObject { put("type", "object") },
+                        ),
+                    ),
+                ),
+            ),
+        ).toList()
+        val completed = events.filterIsInstance<ChatStreamEvent.Completed>().single()
+        assertFalse(completed.truncated)
+        assertNull(completed.suggestedMaxTokens)
+        assertEquals("usb.descriptors", completed.toolCalls.single().function.name)
     }
 
     @Test

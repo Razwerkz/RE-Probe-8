@@ -46,6 +46,7 @@ import com.redline.reprobe8.plugin.theme.ReProbeColors
 import com.redline.reprobe8.rea.McpResult
 import com.redline.reprobe8.rea.McpTool
 import com.redline.reprobe8.rea.ReaMcpClient
+import java.io.IOException
 import java.io.InputStream
 import java.util.Locale
 import kotlinx.coroutines.CoroutineScope
@@ -162,6 +163,11 @@ fun ReScreen(modifier: Modifier = Modifier) {
             val raw = when (result) {
                 is McpResult.Success -> result.value
                 is McpResult.Failure -> result.message
+            }
+            if (result is McpResult.Failure && result.message.contains("session expired", ignoreCase = true)) {
+                reaClient = null
+                reaTools = emptyList()
+                reaStatus = "SESSION EXPIRED · RECONNECT"
             }
             reaOutput = if (raw.length > MAX_REA_OUTPUT_CHARS) {
                 raw.take(MAX_REA_OUTPUT_CHARS) + "\n… [truncated ${raw.length - MAX_REA_OUTPUT_CHARS} chars]"
@@ -521,8 +527,8 @@ private fun displayName(context: Context, uri: Uri): String {
 }
 
 private fun readLimited(input: InputStream?, maxBytes: Int): Pair<ByteArray, Boolean> {
-    if (input == null) return ByteArray(0) to false
-    input.use { stream ->
+    val stream = input ?: throw IOException("Unable to open the selected file.")
+    stream.use {
         val buffer = ByteArray(16 * 1024)
         val collected = java.io.ByteArrayOutputStream()
         var total = 0

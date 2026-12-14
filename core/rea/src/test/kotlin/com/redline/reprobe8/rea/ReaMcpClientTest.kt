@@ -263,4 +263,51 @@ class ReaMcpClientTest {
         assertTrue(call is McpResult.Success)
         assertEquals("Tool error: bad target", (call as McpResult.Success).value)
     }
+
+    @Test
+    fun `404 on an active session clears state and asks for reconnect`() {
+        server.enqueue(
+            MockResponse()
+                .setResponseCode(200)
+                .setHeader("Mcp-Session-Id", "sess-exp")
+                .setHeader("Content-Type", "application/json")
+                .setBody("{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"protocolVersion\":\"2025-06-18\"}}"),
+        )
+        server.enqueue(MockResponse().setResponseCode(202))
+        server.enqueue(
+            MockResponse()
+                .setResponseCode(200)
+                .setHeader("Content-Type", "application/json")
+                .setBody("{\"jsonrpc\":\"2.0\",\"id\":2,\"result\":{\"tools\":[{\"name\":\"rea_status\"}]}}"),
+        )
+        server.enqueue(MockResponse().setResponseCode(404).setBody("session not found"))
+
+        val client = ReaMcpClient(server.url("/mcp").toString())
+        assertTrue(client.connect() is McpResult.Success)
+        val expired = client.callTool("rea_status", "{}")
+        assertTrue(expired is McpResult.Failure)
+        assertTrue((expired as McpResult.Failure).message.contains("session expired"))
+        assertTrue(client.callTool("rea_status", "{}") is McpResult.Failure)
+        assertTrue(client.listTools() is McpResult.Failure)
+        assertTrue(client.disconnect() is McpResult.Success)
+    }
+
+    @Test
+    fun `connect clears state when initialization notification fails`() {
+        server.enqueue(
+            MockResponse()
+                .setResponseCode(200)
+                .setHeader("Mcp-Session-Id", "sess-fail")
+                .setHeader("Content-Type", "application/json")
+                .setBody("{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"protocolVersion\":\"2025-06-18\"}}"),
+        )
+        server.enqueue(MockResponse().setResponseCode(500).setBody("boom"))
+
+        val client = ReaMcpClient(server.url("/mcp").toString())
+        val result = client.connect()
+        assertTrue(result is McpResult.Failure)
+        assertTrue((result as McpResult.Failure).message.contains("HTTP 500"))
+        assertTrue(client.listTools() is McpResult.Failure)
+        assertTrue(client.disconnect() is McpResult.Success)
+    }
 }

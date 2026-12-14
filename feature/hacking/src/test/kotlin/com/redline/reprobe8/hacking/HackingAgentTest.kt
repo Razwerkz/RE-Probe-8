@@ -8,6 +8,7 @@ import com.redline.reprobe8.agent.tools.ToolRisk
 import com.redline.reprobe8.llm.ChatMessage
 import com.redline.reprobe8.llm.ChatRequest
 import com.redline.reprobe8.llm.ChatStreamEvent
+import com.redline.reprobe8.llm.ContextTrimmer
 import com.redline.reprobe8.llm.LlmClientApi
 import com.redline.reprobe8.llm.LlmFunctionCall
 import com.redline.reprobe8.llm.LlmModel
@@ -257,16 +258,9 @@ class HackingAgentTest {
     }
 
     @Test
-    fun `unapproved engagement denies every tool`() = runTest {
+    fun `unapproved engagement stops before asking the model`() = runTest {
         val executed = mutableListOf<Map<String, String>>()
-        val client = ScriptedClient(
-            ArrayDeque(
-                listOf(
-                    listOf(toolCall("selfdiag.snapshot")),
-                    text("done"),
-                ),
-            ),
-        )
+        val client = ScriptedClient(ArrayDeque(emptyList()))
         val session = EngagementSession.create(
             EngagementScope(listOf("127.0.0.1"), "AUTH-1"),
         )!!.apply { submitForApproval() }
@@ -274,17 +268,22 @@ class HackingAgentTest {
             client,
             AgentToolbox(listOf(tool("selfdiag.snapshot", executed = executed))),
         )
+        var approvalCalls = 0
 
-        agent.run(session, "check", {}, { true })
+        val result = agent.run(session, "check", {}, {
+            approvalCalls++
+            true
+        })
 
+        assertTrue(client.requests.isEmpty())
         assertTrue(executed.isEmpty())
-        val message = client.requests[1].messages.last().content
-        assertTrue(message.contains("Denied"))
-        assertTrue(message.contains("awaiting_approval"))
+        assertEquals(0, approvalCalls)
+        assertTrue(result.contains("awaiting_approval"))
+        assertTrue(result.contains("stopping agent"))
     }
 
     @Test
-    fun `aborting during approval rejects the call`() = runTest {
+    fun `aborting during approval rejects the call and stops the loop`() = runTest {
         val executed = mutableListOf<Map<String, String>>()
         val session = approvedSession()
         val client = ScriptedClient(
@@ -299,11 +298,12 @@ class HackingAgentTest {
             client,
             AgentToolbox(listOf(tool("net.tcp_probe", ToolRisk.ACTIVE, "host", executed))),
         )
+        val logs = mutableListOf<String>()
 
-        agent.run(
+        val result = agent.run(
             session = session,
             objective = "probe",
-            onLog = {},
+            onLog = { logs += it },
             requestApproval = {
                 session.abort()
                 true
@@ -311,8 +311,136 @@ class HackingAgentTest {
         )
 
         assertTrue(executed.isEmpty())
+        assertEquals(1, client.requests.size)
+        assertTrue(result.contains("aborted"))
+        assertTrue(result.contains("stopping agent"))
+        assertTrue(logs.any { it.contains("approval could not be recorded") })
+    }
+
+    @Test
+    fun `malformed active tool arguments are denied without asking for approval`() = runTest {
+        val executed = mutableListOf<Map<String, String>>()
+        val client = ScriptedClient(
+            ArrayDeque(
+                listOf(
+                    listOf(toolCall("net.tcp_probe", "not-json", "call_bad")),
+                    text("done"),
+                ),
+            ),
+        )
+        val agent = HackingAgent(
+            client,
+            AgentToolbox(listOf(tool("net.tcp_probe", ToolRisk.ACTIVE, "host", executed))),
+        )
+        var approvalCalls = 0
+
+        agent.run(approvedSession(), "probe", {}, {
+            approvalCalls++
+            true
+        })
+
+        assertEquals(0, approvalCalls)
+        assertTrue(executed.isEmpty())
         val message = client.requests[1].messages.last().content
-        assertTrue(message.contains("Approval could not be recorded"))
+        assertTrue(message.contains("Denied"))
+        assertTrue(message.contains("explicit in-scope target"))
+    }
+
+    @Test
+    fun `multiple active calls in one response each require approval`() = runTest {
+        val executed = mutableListOf<Map<String, String>>()
+        val multiCall = ChatStreamEvent.Completed(
+            finishReason = "tool_calls",
+            contentChars = 0,
+            reasoningChars = 0,
+            truncated = false,
+            toolCalls = listOf(
+                LlmToolCall(
+                    id = "call_1",
+                    function = LlmFunctionCall(
+                        name = "net.tcp_probe",
+                        arguments = """{"host":"127.0.0.1","port":8080}""",
+                    ),
+                ),
+                LlmToolCall(
+                    id = "call_2",
+                    function = LlmFunctionCall(
+                        name = "net.tcp_probe",
+                        arguments = """{"host":"127.0.0.1","port":8081}""",
+                    ),
+                ),
+            ),
+        )
+        val client = ScriptedClient(ArrayDeque(listOf(listOf(multiCall), text("done"))))
+        val agent = HackingAgent(
+            client,
+            AgentToolbox(listOf(tool("net.tcp_probe", ToolRisk.ACTIVE, "host", executed))),
+        )
+        val requests = mutableListOf<AgentApprovalRequest>()
+
+        val result = agent.run(
+            session = approvedSession(),
+            objective = "two probes",
+            onLog = {},
+            requestApproval = {
+                requests += it
+                requests.size == 1
+            },
+        )
+
+        assertEquals("done", result)
+        assertEquals(2, requests.size)
+        assertTrue(requests[0].scopeTargets.contains("127.0.0.1"))
+        assertTrue(requests[1].scopeTargets.contains("127.0.0.1"))
+        assertEquals(1, executed.size)
+        val messages = client.requests[1].messages
+        assertEquals("net.tcp_probe-ok", messages[messages.size - 2].content)
+        assertEquals("Operator rejected this tool call.", messages.last().content)
+    }
+
+    @Test
+    fun `oversized tool results are capped before being fed back to the model`() = runTest {
+        val executed = mutableListOf<Map<String, String>>()
+        val big = "A".repeat(20_000)
+        val client = ScriptedClient(
+            ArrayDeque(
+                listOf(
+                    listOf(toolCall("selfdiag.snapshot")),
+                    text("done"),
+                ),
+            ),
+        )
+        val agent = HackingAgent(
+            client,
+            AgentToolbox(listOf(tool("selfdiag.snapshot", executed = executed, result = big))),
+        )
+
+        val result = agent.run(approvedSession(), "big", {}, { true })
+
+        assertEquals("done", result)
+        val toolMessage = client.requests[1].messages.last()
+        assertTrue(toolMessage.content.length < 6_200)
+        assertTrue(toolMessage.content.startsWith("A".repeat(6_000)))
+        assertTrue(toolMessage.content.contains("truncated 14000 chars"))
+    }
+
+    @Test
+    fun `oversized objective is trimmed to the model context budget`() = runTest {
+        val client = ScriptedClient(ArrayDeque(listOf(text("ok"))))
+        val agent = HackingAgent(
+            client,
+            AgentToolbox(listOf(tool("selfdiag.snapshot", executed = mutableListOf()))),
+        )
+
+        val result = agent.run(approvedSession(), "x".repeat(100_000), {}, { true })
+
+        assertEquals("ok", result)
+        val sent = client.requests.single().messages
+        assertTrue(
+            ContextTrimmer.estimateTokens(sent) <=
+                ContextTrimmer.safeContextBudgetFor(HACKING_AGENT_MODEL_ID),
+        )
+        assertTrue(sent.first().content.contains("authorized security workbench agent"))
     }
 
     @Test

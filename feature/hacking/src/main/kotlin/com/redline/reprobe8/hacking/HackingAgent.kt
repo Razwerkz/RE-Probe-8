@@ -1,22 +1,28 @@
 package com.redline.reprobe8.hacking
 
 import com.redline.reprobe8.agent.engagement.EngagementSession
+import com.redline.reprobe8.agent.engagement.EngagementStatus
 import com.redline.reprobe8.agent.engagement.ToolAuthorization
 import com.redline.reprobe8.llm.ChatMessage
 import com.redline.reprobe8.llm.ChatRequest
 import com.redline.reprobe8.llm.ChatStreamEvent
+import com.redline.reprobe8.llm.ContextTrimmer
 import com.redline.reprobe8.llm.LlmClientApi
 import com.redline.reprobe8.llm.LlmToolCall
 import kotlinx.coroutines.CancellationException
 
 const val HACKING_AGENT_MODEL_ID = "Qwen3.5-4B-IQ4_NL"
 private const val MAX_AGENT_ROUNDS = 3
+private const val MAX_TOOL_RESULT_CHARS = 6_000
+private const val MAX_ROUND_TOOL_RESULT_CHARS = 12_000
+private const val MAX_TOOL_CALLS_PER_ROUND = 8
 
 data class AgentApprovalRequest(
     val tool: AgentTool,
     val call: LlmToolCall,
     val arguments: Map<String, String>,
     val target: String?,
+    val scopeTargets: List<String> = emptyList(),
 )
 
 /**
@@ -46,10 +52,15 @@ class HackingAgent(
         var finalText = ""
 
         for (round in 1..MAX_AGENT_ROUNDS) {
+            if (session.status != EngagementStatus.APPROVED) {
+                val message = "Engagement is ${session.status.name.lowercase()}; stopping agent."
+                onLog(message)
+                return message
+            }
             onLog("ROUND $round // asking $HACKING_AGENT_MODEL_ID")
             val request = ChatRequest(
                 model = HACKING_AGENT_MODEL_ID,
-                messages = messages.toList(),
+                messages = trimForModel(messages),
                 maxTokens = 1024,
                 tools = tools,
             )
@@ -95,49 +106,58 @@ class HackingAgent(
                 onLog("AGENT // ${content.trim().take(300)}")
             }
 
-            for (call in toolCalls) {
+            var roundResultBudget = MAX_ROUND_TOOL_RESULT_CHARS
+            for ((callIndex, call) in toolCalls.withIndex()) {
                 val tool = toolbox.find(call.function.name)
-                if (tool == null) {
-                    val resultText = "Unknown tool '${call.function.name}'."
-                    onLog("TOOL ${call.function.name} // $resultText")
-                    messages += ChatMessage.tool(call.id, resultText)
-                    continue
-                }
-                val args = parseToolArguments(call.function.arguments)
-                val target = tool.targetArgument?.let { args[it] }
-                val resultText = when (val authorization = session.authorizeTool(tool.spec, target)) {
-                    is ToolAuthorization.Denied -> {
-                        val denied = "Denied: ${authorization.reason}"
-                        onLog("TOOL ${tool.spec.id} // $denied")
-                        denied
-                    }
+                val resultText = if (tool == null) {
+                    val unknown = "Unknown tool '${call.function.name}'."
+                    onLog("TOOL ${call.function.name} // $unknown")
+                    unknown
+                } else if (callIndex >= MAX_TOOL_CALLS_PER_ROUND) {
+                    val skipped = "Skipped: too many tool calls in one response."
+                    onLog("TOOL ${tool.spec.id} // $skipped")
+                    skipped
+                } else {
+                    val args = parseToolArguments(call.function.arguments)
+                    val target = tool.targetArgument?.let { args[it] }
+                    when (val authorization = session.authorizeTool(tool.spec, target)) {
+                        is ToolAuthorization.Denied -> {
+                            val denied = "Denied: ${authorization.reason}"
+                            onLog("TOOL ${tool.spec.id} // $denied")
+                            denied
+                        }
 
-                    is ToolAuthorization.Allowed -> executeTool(tool, args, onLog)
+                        is ToolAuthorization.Allowed -> executeTool(tool, args, onLog)
 
-                    is ToolAuthorization.NeedsApproval -> {
-                        val approved = requestApproval(
-                            AgentApprovalRequest(
-                                tool = tool,
-                                call = call,
-                                arguments = args,
-                                target = target,
-                            ),
-                        )
-                        if (!approved) {
-                            onLog("TOOL ${tool.spec.id} // rejected by operator")
-                            "Operator rejected this tool call."
-                        } else if (session.approveToolCall(tool.spec.id, target)) {
-                            when (session.authorizeTool(tool.spec, target)) {
-                                is ToolAuthorization.Allowed -> executeTool(tool, args, onLog)
-                                is ToolAuthorization.Denied -> "Approval could not be applied to this target."
-                                is ToolAuthorization.NeedsApproval -> "Approval was not applied."
+                        is ToolAuthorization.NeedsApproval -> {
+                            val approved = requestApproval(
+                                AgentApprovalRequest(
+                                    tool = tool,
+                                    call = call,
+                                    arguments = args,
+                                    target = target,
+                                    scopeTargets = session.scope.targets,
+                                ),
+                            )
+                            if (!approved) {
+                                onLog("TOOL ${tool.spec.id} // rejected by operator")
+                                "Operator rejected this tool call."
+                            } else if (session.approveToolCall(tool.spec.id, target)) {
+                                when (session.authorizeTool(tool.spec, target)) {
+                                    is ToolAuthorization.Allowed -> executeTool(tool, args, onLog)
+                                    is ToolAuthorization.Denied -> "Approval could not be applied to this target."
+                                    is ToolAuthorization.NeedsApproval -> "Approval was not applied."
+                                }
+                            } else {
+                                onLog("TOOL ${tool.spec.id} // approval could not be recorded")
+                                "Approval could not be recorded."
                             }
-                        } else {
-                            "Approval could not be recorded."
                         }
                     }
                 }
-                messages += ChatMessage.tool(call.id, resultText)
+                val (capped, consumed) = capToolResultForModel(resultText, roundResultBudget)
+                roundResultBudget = (roundResultBudget - consumed).coerceAtLeast(0)
+                messages += ChatMessage.tool(call.id, capped)
             }
 
             finalText = content.trim().ifEmpty { "Tool results recorded." }
@@ -146,6 +166,56 @@ class HackingAgent(
             }
         }
         return finalText
+    }
+
+    private fun capToolResultForModel(text: String, remainingBudget: Int): Pair<String, Int> {
+        if (remainingBudget <= 0) {
+            return "[tool result omitted: per-round output limit reached]" to 0
+        }
+        val limit = minOf(MAX_TOOL_RESULT_CHARS, remainingBudget)
+        if (text.length <= limit) return text to text.length
+        val omitted = text.length - limit
+        return (text.take(limit) + "\n… [truncated $omitted chars]") to limit
+    }
+
+    /**
+     * Keeps tool-call groups atomic while trimming history for the 16k context,
+     * so an assistant tool_calls message is never separated from its tool replies.
+     */
+    private fun trimForModel(messages: List<ChatMessage>): List<ChatMessage> {
+        val budget = ContextTrimmer.safeContextBudgetFor(HACKING_AGENT_MODEL_ID)
+        if (ContextTrimmer.estimateTokens(messages) <= budget) return messages.toList()
+        val system = messages.takeWhile { it.role == ChatMessage.ROLE_SYSTEM }
+        val rest = messages.drop(system.size)
+        val objective = rest.firstOrNull()?.takeIf { it.role == ChatMessage.ROLE_USER }
+        val tail = if (objective != null) rest.drop(1) else rest
+        val groups = mutableListOf<List<ChatMessage>>()
+        var index = 0
+        while (index < tail.size) {
+            val message = tail[index]
+            if (message.role == ChatMessage.ROLE_ASSISTANT && message.toolCalls.isNotEmpty()) {
+                var end = index + 1
+                while (end < tail.size && tail[end].role == ChatMessage.ROLE_TOOL) end++
+                groups += tail.subList(index, end)
+                index = end
+            } else {
+                groups += listOf(message)
+                index++
+            }
+        }
+        val kept = ArrayDeque<List<ChatMessage>>()
+        var used = ContextTrimmer.estimateTokens(system + listOfNotNull(objective))
+        for (group in groups.asReversed()) {
+            val cost = ContextTrimmer.estimateTokens(group)
+            if (used + cost <= budget) {
+                kept.addFirst(group)
+                used += cost
+            } else {
+                break
+            }
+        }
+        val rebuilt = system + listOfNotNull(objective) + kept.flatten()
+        return ContextTrimmer.trim(rebuilt, HACKING_AGENT_MODEL_ID, budget)
     }
 
     private suspend fun executeTool(
