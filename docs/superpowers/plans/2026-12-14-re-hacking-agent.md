@@ -10,7 +10,7 @@
 
 ## Global Constraints
 - compileSdk/targetSdk 37, minSdk 31; fixed 8-mode order; all 8 modes ACTIVE after M6.
-- RE mode is read-only/local; file size cap; no writes; REA bridge is optional (PC `rea mcp --http --port 8765`, reachable via `adb forward`), loopback default.
+- RE mode is read-only/local; file size cap; no writes; REA bridge is optional (PC `rea mcp --http --port 8765`, reachable via `adb reverse`), loopback default.
 - Hacking tools cannot bypass scope/approval: active tools need approved engagement + single-use per-call approval; read-only need approved engagement; out-of-scope targets denied. Raw USB endpoint stays manual-only (not exposed to agent).
 - Agent model fixed to `Qwen3.5-4B-IQ4_NL`; max 3 tool rounds; failures surface as tool text; no silent execution.
 - No destructive tests against the PC; device tests only localhost, saved sample file, mock loopback MCP server.

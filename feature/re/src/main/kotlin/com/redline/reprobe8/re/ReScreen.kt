@@ -203,7 +203,7 @@ fun ReScreen(modifier: Modifier = Modifier) {
         }
         Spacer(Modifier.height(8.dp))
         Text(
-            text = "Files are read into memory up to 2 MiB and never modified or uploaded. REA runs on a paired PC and is reached only through loopback / adb forward.",
+            text = "Files are read into memory up to 2 MiB and never modified or uploaded. REA runs on a paired PC and is reached only through loopback / adb reverse.",
             style = MaterialTheme.typography.bodySmall,
             color = ReProbeColors.TextSecondary,
         )
