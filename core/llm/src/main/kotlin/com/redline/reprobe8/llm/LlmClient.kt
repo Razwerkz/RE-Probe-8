@@ -183,8 +183,8 @@ class LlmClient(
                 }
                 val choice = chunk.choices.firstOrNull() ?: return
                 val toolCallDeltas = choice.delta?.toolCalls ?: choice.message?.toolCalls
-                toolCallDeltas?.forEach { toolCall ->
-                    val index = toolCall.index
+                toolCallDeltas?.forEachIndexed { position, toolCall ->
+                    val index = toolCall.index ?: position
                     val builder = toolCallBuilders.getOrPut(index) { ToolCallBuilder() }
                     if (!toolCall.id.isNullOrBlank()) builder.id = toolCall.id
                     val function = toolCall.function
@@ -356,7 +356,7 @@ class LlmClient(
 
     @Serializable
     private data class ChunkToolCall(
-        val index: Int = 0,
+        val index: Int? = null,
         val id: String? = null,
         val type: String? = null,
         val function: ChunkFunction? = null,

@@ -60,6 +60,7 @@ dependencies {
     implementation(project(":feature:camera"))
     implementation(project(":core:tether"))
     implementation(project(":feature:hacking"))
+    implementation(project(":feature:re"))
 
     implementation(libs.androidx.core.ktx)
     implementation(libs.androidx.activity.compose)

@@ -71,4 +71,59 @@ class ReEngineTest {
         assertEquals("ELF", analysis.magic?.name)
         assertFalse(analysis.hexLines.isEmpty())
     }
+
+    @Test
+    fun `truncated elf header does not invent a format`() {
+        val analysis = ReEngine.analyze(byteArrayOf(0x7F, 'E'.code.toByte(), 'L'.code.toByte(), 'F'.code.toByte()))
+        assertTrue(analysis.structFields.none { it.name == "format" })
+        assertTrue(analysis.structFields.none { it.name == "e_machine" })
+    }
+
+    @Test
+    fun `parses dex version pe machine and webp header`() {
+        val dex = ByteArray(112)
+        "dex\n035\u0000".toByteArray(Charsets.US_ASCII).copyInto(dex)
+        val dexFields = ReEngine.analyze(dex).structFields.associate { it.name to it.value }
+        assertEquals("DEX", dexFields["format"])
+        assertEquals("035", dexFields["version"])
+        assertEquals("0", dexFields["class_defs_size"])
+
+        val pe = ByteArray(0x90)
+        pe[0] = 'M'.code.toByte()
+        pe[1] = 'Z'.code.toByte()
+        // e_lfanew = 0x80
+        pe[0x3C] = 0x80.toByte()
+        "PE\u0000\u0000".toByteArray(Charsets.US_ASCII).copyInto(pe, 0x80)
+        pe[0x84] = 0x64; pe[0x85] = 0x86.toByte() // 0x8664 AMD64
+        pe[0x86] = 3 // sections
+        val peFields = ReEngine.analyze(pe).structFields.associate { it.name to it.value }
+        assertEquals("PE / DOS", ReEngine.analyze(pe).magic?.name)
+        assertEquals("0x00000080", peFields["pe_offset"])
+        assertEquals("3", peFields["sections"])
+        assertTrue(peFields["machine"]!!.contains("AMD64"))
+
+        val webp = "RIFF".toByteArray() + byteArrayOf(0x10, 0, 0, 0) + "WEBPVP8 ".toByteArray() + ByteArray(8)
+        val webpFields = ReEngine.analyze(webp).structFields.associate { it.name to it.value }
+        assertEquals("WebP", ReEngine.analyze(webp).magic?.name)
+        assertEquals("RIFF / WebP", webpFields["format"])
+        assertEquals("16 bytes", webpFields["riff_size"])
+        assertEquals("VP8 ", webpFields["first_chunk"])
+    }
+
+    @Test
+    fun `string extraction caps count and individual length`() {
+        val longRun = "A".repeat(1000)
+        val bytes = longRun.toByteArray() + byteArrayOf(0) + "short".toByteArray()
+        val strings = ReEngine.extractStrings(bytes, minLength = 4, maxStrings = 10, maxStringLength = 64)
+        assertEquals(listOf("A".repeat(64), "short"), strings)
+
+        val out = java.io.ByteArrayOutputStream()
+        repeat(20) {
+            out.write("w%03d".format(it).toByteArray())
+            out.write(0)
+        }
+        val capped = ReEngine.extractStrings(out.toByteArray(), minLength = 4, maxStrings = 3, maxStringLength = 64)
+        assertEquals(listOf("w000", "w001", "w002"), capped)
+        assertTrue(ReEngine.extractStrings(bytes, minLength = 0).isEmpty())
+    }
 }

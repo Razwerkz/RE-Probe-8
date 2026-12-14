@@ -8,7 +8,6 @@ import com.redline.reprobe8.plugin.PluginStatus
 import com.redline.reprobe8.plugin.ProbeMode
 import com.redline.reprobe8.plugin.ProbePlugin
 import com.redline.reprobe8.plugin.SafetyMode
-import com.redline.reprobe8.ui.StubModeContent
 import java.net.URI
 
 const val PERMISSION_INTERNET = DeclaredPermissions.INTERNET
@@ -67,22 +66,6 @@ fun llmBaseUrlValidationError(raw: String): String? {
     }
 }
 
-private const val RE_SCOPE =
-    "Hex/binary/struct teardown workbench with an REA MCP bridge."
-
-class StubPlugin(
-    override val mode: ProbeMode,
-    override val summary: String,
-) : ProbePlugin {
-    override val status: PluginStatus = PluginStatus.STUB
-    override val requiredPermissions: List<String> = emptyList()
-
-    @Composable
-    override fun Content(onSendToInference: (String) -> Unit) {
-        StubModeContent(mode = mode, plannedScope = summary)
-    }
-}
-
 fun defaultPlugins(
     inferencePlugin: ProbePlugin,
     selfDiagPlugin: ProbePlugin,
@@ -91,6 +74,7 @@ fun defaultPlugins(
     networkPlugin: ProbePlugin,
     bluetoothPlugin: ProbePlugin,
     cameraPlugin: ProbePlugin,
+    rePlugin: ProbePlugin,
 ): List<ProbePlugin> = listOf(
     usbPlugin,
     networkPlugin,
@@ -98,6 +82,6 @@ fun defaultPlugins(
     cameraPlugin,
     selfDiagPlugin,
     hackingPlugin,
-    StubPlugin(ProbeMode.RE, RE_SCOPE),
+    rePlugin,
     inferencePlugin,
 )

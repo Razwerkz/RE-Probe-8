@@ -16,6 +16,7 @@ import com.redline.reprobe8.plugin.PluginStatus
 import com.redline.reprobe8.plugin.ProbeMode
 import com.redline.reprobe8.plugin.ProbePlugin
 import com.redline.reprobe8.plugin.SafetyMode
+import com.redline.reprobe8.re.RePlugin
 import com.redline.reprobe8.selfdiag.SelfDiagPlugin
 import com.redline.reprobe8.usb.UsbPlugin
 import kotlinx.coroutines.flow.Flow
@@ -33,10 +34,11 @@ class AppShellContractTest {
         inferencePlugin = InferencePlugin(NoopLlmClient),
         selfDiagPlugin = SelfDiagPlugin(),
         usbPlugin = UsbPlugin(),
-        hackingPlugin = HackingPlugin(),
+        hackingPlugin = HackingPlugin(NoopLlmClient),
         networkPlugin = NetworkPlugin(),
         bluetoothPlugin = BluetoothPlugin(),
         cameraPlugin = CameraPlugin(),
+        rePlugin = RePlugin(),
     )
 
     @Test
@@ -48,28 +50,18 @@ class AppShellContractTest {
     }
 
     @Test
-    fun `all modes except re are active and re is the only stub`() {
+    fun `all eight modes are active with no stubs`() {
         val plugins = plugins()
 
         val active = plugins.filter { it.status == PluginStatus.ACTIVE }.map { it.mode }
-        assertEquals(
-            listOf(
-                ProbeMode.USB,
-                ProbeMode.NETWORK,
-                ProbeMode.BLUETOOTH,
-                ProbeMode.CAMERA,
-                ProbeMode.SELF_DIAG,
-                ProbeMode.HACKING,
-                ProbeMode.INFERENCE,
-            ),
-            active,
-        )
+        assertEquals(ProbeMode.entries.toList(), active)
+        assertTrue(plugins.none { it.status == PluginStatus.STUB })
 
-        val stubs = plugins.filter { it.status == PluginStatus.STUB }
-        assertEquals(listOf(ProbeMode.RE), stubs.map { it.mode })
-        stubs.forEach { stub ->
-            assertTrue("${stub.mode.label} must display its planned scope", stub.summary.isNotBlank())
-        }
+        val re = plugins.first { it.mode == ProbeMode.RE }
+        assertEquals(PluginStatus.ACTIVE, re.status)
+        assertTrue(re.requiredPermissions.contains(DeclaredPermissions.INTERNET))
+        assertTrue(re.requiredPermissions.contains(DeclaredPermissions.USE_LOOPBACK_INTERFACE))
+        assertTrue(re.summary.isNotBlank())
 
         val usb = plugins.first { it.mode == ProbeMode.USB }
         assertEquals(PluginStatus.ACTIVE, usb.status)

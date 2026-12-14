@@ -1,7 +1,6 @@
 package com.redline.reprobe8.rea
 
 import kotlinx.serialization.json.Json
-import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import okhttp3.mockwebserver.MockResponse
@@ -127,5 +126,141 @@ class ReaMcpClientTest {
         val second = ReaMcpClient(server.url("/mcp").toString())
         val bad = second.callTool("rea_status", "not json")
         assertTrue(bad is McpResult.Failure)
+    }
+
+    @Test
+    fun `listTools follows nextCursor and sends protocol version header`() {
+        server.enqueue(
+            MockResponse()
+                .setResponseCode(200)
+                .setHeader("Mcp-Session-Id", "sess-page")
+                .setHeader("Content-Type", "application/json")
+                .setBody("{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"protocolVersion\":\"2025-03-26\"}}"),
+        )
+        server.enqueue(MockResponse().setResponseCode(202))
+        server.enqueue(
+            MockResponse()
+                .setResponseCode(200)
+                .setHeader("Content-Type", "application/json")
+                .setBody("{\"jsonrpc\":\"2.0\",\"id\":2,\"result\":{\"tools\":[{\"name\":\"rea_status\"}],\"nextCursor\":\"page-2\"}}"),
+        )
+        server.enqueue(
+            MockResponse()
+                .setResponseCode(200)
+                .setHeader("Content-Type", "application/json")
+                .setBody("{\"jsonrpc\":\"2.0\",\"id\":3,\"result\":{\"tools\":[{\"name\":\"rea_find_tools\",\"description\":\"search\"}]}}"),
+        )
+
+        val client = ReaMcpClient(server.url("/mcp").toString())
+        val result = client.connect()
+        assertTrue(result is McpResult.Success)
+        assertEquals(listOf("rea_status", "rea_find_tools"), (result as McpResult.Success).value.map { it.name })
+
+        repeat(3) { server.takeRequest() }
+        val secondPage = server.takeRequest()
+        assertEquals("2025-03-26", secondPage.getHeader("MCP-Protocol-Version"))
+        val secondPageBody = Json.parseToJsonElement(secondPage.body.readUtf8()).jsonObject
+        assertEquals(
+            "page-2",
+            secondPageBody.getValue("params").jsonObject.getValue("cursor").jsonPrimitive.content,
+        )
+    }
+
+    @Test
+    fun `sse response ignores notifications and selects the matching response id`() {
+        server.enqueue(
+            MockResponse()
+                .setResponseCode(200)
+                .setHeader("Mcp-Session-Id", "sess-sse")
+                .setHeader("Content-Type", "text/event-stream; charset=utf-8")
+                .setBody(
+                    "event: message\n" +
+                        "data: {\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"protocolVersion\":\"2025-06-18\"}}\n\n",
+                ),
+        )
+        server.enqueue(MockResponse().setResponseCode(202))
+        server.enqueue(
+            MockResponse()
+                .setResponseCode(200)
+                .setHeader("Content-Type", "text/event-stream; charset=utf-8")
+                .setBody(
+                    "event: message\n" +
+                        "data: {\"jsonrpc\":\"2.0\",\"method\":\"notifications/message\",\"params\":{\"level\":\"info\"}}\n\n" +
+                        "event: message\n" +
+                        "data: {\"jsonrpc\":\"2.0\",\"id\":99,\"result\":{\"tools\":[{\"name\":\"wrong\"}]}}\n\n" +
+                        "event: message\n" +
+                        "data: {\"jsonrpc\":\"2.0\",\"id\":2,\"result\":{\"tools\":[{\"name\":\"rea_status\"}]}}\n\n",
+                ),
+        )
+
+        val client = ReaMcpClient(server.url("/mcp").toString())
+        val result = client.connect()
+        assertTrue(result is McpResult.Success)
+        assertEquals(listOf("rea_status"), (result as McpResult.Success).value.map { it.name })
+    }
+
+    @Test
+    fun `disconnect sends delete with session and clears local state`() {
+        server.enqueue(
+            MockResponse()
+                .setResponseCode(200)
+                .setHeader("Mcp-Session-Id", "sess-del")
+                .setHeader("Content-Type", "application/json")
+                .setBody("{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"protocolVersion\":\"2025-06-18\"}}"),
+        )
+        server.enqueue(MockResponse().setResponseCode(202))
+        server.enqueue(
+            MockResponse()
+                .setResponseCode(200)
+                .setHeader("Content-Type", "application/json")
+                .setBody("{\"jsonrpc\":\"2.0\",\"id\":2,\"result\":{\"tools\":[]}}"),
+        )
+        server.enqueue(MockResponse().setResponseCode(200))
+
+        val client = ReaMcpClient(server.url("/mcp").toString())
+        assertTrue(client.connect() is McpResult.Success)
+        assertTrue(client.disconnect() is McpResult.Success)
+        repeat(3) { server.takeRequest() }
+        val delete = server.takeRequest()
+        assertEquals("DELETE", delete.method)
+        assertEquals("/mcp", delete.path)
+        assertEquals("sess-del", delete.getHeader("Mcp-Session-Id"))
+        assertTrue(client.listTools() is McpResult.Failure)
+        assertTrue(client.callTool("rea_status") is McpResult.Failure)
+    }
+
+    @Test
+    fun `http error status and isError tool result are surfaced`() {
+        server.enqueue(MockResponse().setResponseCode(503).setBody("session draining"))
+        val client = ReaMcpClient(server.url("/mcp").toString())
+        val failed = client.connect()
+        assertTrue(failed is McpResult.Failure)
+        assertTrue((failed as McpResult.Failure).message.contains("HTTP 503"))
+        assertTrue(failed.message.contains("session draining"))
+
+        server.enqueue(
+            MockResponse()
+                .setResponseCode(200)
+                .setHeader("Content-Type", "application/json")
+                .setBody("{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"protocolVersion\":\"2025-06-18\"}}"),
+        )
+        server.enqueue(MockResponse().setResponseCode(202))
+        server.enqueue(
+            MockResponse()
+                .setResponseCode(200)
+                .setHeader("Content-Type", "application/json")
+                .setBody("{\"jsonrpc\":\"2.0\",\"id\":2,\"result\":{\"tools\":[]}}"),
+        )
+        server.enqueue(
+            MockResponse()
+                .setResponseCode(200)
+                .setHeader("Content-Type", "application/json")
+                .setBody("{\"jsonrpc\":\"2.0\",\"id\":3,\"result\":{\"isError\":true,\"content\":[{\"type\":\"text\",\"text\":\"bad target\"}]}}"),
+        )
+        val connected = ReaMcpClient(server.url("/mcp").toString())
+        assertTrue(connected.connect() is McpResult.Success)
+        val call = connected.callTool("rea_status", "{}")
+        assertTrue(call is McpResult.Success)
+        assertEquals("Tool error: bad target", (call as McpResult.Success).value)
     }
 }

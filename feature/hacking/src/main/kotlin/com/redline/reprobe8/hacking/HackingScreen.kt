@@ -28,6 +28,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -45,10 +46,11 @@ import com.redline.reprobe8.agent.skills.Skill
 import com.redline.reprobe8.agent.skills.SkillCatalog
 import com.redline.reprobe8.agent.skills.SkillParser
 import com.redline.reprobe8.agent.tools.ProbeToolSpec
-import com.redline.reprobe8.agent.tools.ToolAvailability
-import com.redline.reprobe8.agent.tools.ToolRegistry
 import com.redline.reprobe8.agent.tools.ToolRisk
+import com.redline.reprobe8.llm.LlmClientApi
 import com.redline.reprobe8.plugin.theme.ReProbeColors
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.launch
 
 private val SKILL_ASSET_PATHS = listOf(
     "decepticon-skills/mobile-android.md",
@@ -63,68 +65,14 @@ private val SKILL_ASSET_PATHS = listOf(
     "decepticon-skills/shared-opsec.md",
 )
 
-private val LOCAL_TOOLS = listOf(
-    ProbeToolSpec(
-        id = "usb.descriptors",
-        title = "USB descriptor tree",
-        description = "Read-only OTG descriptor enumeration from the Host Descriptor Engine.",
-        risk = ToolRisk.READ_ONLY,
-        availability = ToolAvailability.AVAILABLE,
-        requiredPermissions = emptyList(),
-        inputHint = "none",
-    ),
-    ProbeToolSpec(
-        id = "selfdiag.snapshot",
-        title = "Host readiness snapshot",
-        description = "Battery, memory, thermal and permission audit.",
-        risk = ToolRisk.READ_ONLY,
-        availability = ToolAvailability.AVAILABLE,
-        requiredPermissions = emptyList(),
-        inputHint = "none",
-    ),
-    ProbeToolSpec(
-        id = "net.tcp_probe",
-        title = "TCP service probe",
-        description = "Approved local-network probe from the Network milestone.",
-        risk = ToolRisk.ACTIVE,
-        availability = ToolAvailability.PLANNED,
-        requiredPermissions = listOf("android.permission.ACCESS_LOCAL_NETWORK"),
-        inputHint = "host:port",
-    ),
-    ProbeToolSpec(
-        id = "ble.gatt",
-        title = "BLE GATT explorer",
-        description = "Approved BLE discovery, GATT read and scoped write checks.",
-        risk = ToolRisk.ACTIVE,
-        availability = ToolAvailability.PLANNED,
-        requiredPermissions = listOf("android.permission.BLUETOOTH_SCAN", "android.permission.BLUETOOTH_CONNECT"),
-        inputHint = "device address",
-    ),
-    ProbeToolSpec(
-        id = "re.binary_triage",
-        title = "Binary triage",
-        description = "Read-only format, strings, imports and mitigation inspection.",
-        risk = ToolRisk.READ_ONLY,
-        availability = ToolAvailability.PLANNED,
-        requiredPermissions = emptyList(),
-        inputHint = "file",
-    ),
-    ProbeToolSpec(
-        id = "usb.raw_endpoint",
-        title = "Raw USB endpoint workbench",
-        description = "Human-approved active endpoint work; never autonomous.",
-        risk = ToolRisk.DESTRUCTIVE,
-        availability = ToolAvailability.PLANNED,
-        requiredPermissions = emptyList(),
-        inputHint = "device + endpoint",
-    ),
-)
-
 @Composable
-fun HackingScreen(modifier: Modifier = Modifier) {
+fun HackingScreen(client: LlmClientApi, modifier: Modifier = Modifier) {
     val context = LocalContext.current.applicationContext
     val catalog = remember(context) { loadSkillCatalog(context) }
-    val registry = remember { ToolRegistry(LOCAL_TOOLS) }
+    val toolbox = remember(context) { AgentToolbox.forDevice(context) }
+    val registry = toolbox.registry
+    val agent = remember(client, toolbox) { HackingAgent(client, toolbox) }
+    val scope = rememberCoroutineScope()
 
     var skillQuery by rememberSaveable { mutableStateOf("") }
     val filteredSkills = remember(catalog, skillQuery) {
@@ -138,6 +86,14 @@ fun HackingScreen(modifier: Modifier = Modifier) {
     var engagementError by remember { mutableStateOf<String?>(null) }
     var session by remember { mutableStateOf<EngagementSession?>(null) }
     var sessionStatus by remember { mutableStateOf<EngagementStatus?>(null) }
+
+    var objective by rememberSaveable { mutableStateOf("") }
+    var agentRunning by remember { mutableStateOf(false) }
+    var agentLogs by remember { mutableStateOf<List<String>>(emptyList()) }
+    var agentResult by remember { mutableStateOf<String?>(null) }
+    var agentError by remember { mutableStateOf<String?>(null) }
+    var pendingApproval by remember { mutableStateOf<AgentApprovalRequest?>(null) }
+    var approvalDeferred by remember { mutableStateOf<CompletableDeferred<Boolean>?>(null) }
 
     Column(
         modifier = modifier
@@ -160,17 +116,17 @@ fun HackingScreen(modifier: Modifier = Modifier) {
                     color = ReProbeColors.TextPrimary,
                 )
             }
-            StatusPill("OFFLINE", ReProbeColors.Online)
+            StatusPill("SCOPED / APPROVAL GATED", ReProbeColors.Online)
         }
 
         Spacer(Modifier.height(10.dp))
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            StatusPill("PHASE 0 · SCAFFOLD", ReProbeColors.Crimson)
-            StatusPill("PASSIVE ONLY / NO ACTIVE EXECUTION", ReProbeColors.Warning)
+            StatusPill("LOCAL TOOLS LIVE", ReProbeColors.Crimson)
+            StatusPill("PASSIVE DEFAULT · ACTIVE NEEDS SIGN-OFF", ReProbeColors.Warning)
         }
         Spacer(Modifier.height(8.dp))
         Text(
-            text = "The Decepticon Docker/LangGraph runtime is not bundled. This mode carries its curated skills, scope/approval model, tool contract and evidence schema into the phone's local environment.",
+            text = "The Decepticon Docker/LangGraph runtime is not bundled. This mode carries its curated skills, scope/approval model, tool contract and evidence schema into the phone. Local tools run only inside an approved engagement.",
             style = MaterialTheme.typography.bodySmall,
             color = ReProbeColors.TextSecondary,
         )
@@ -263,6 +219,7 @@ fun HackingScreen(modifier: Modifier = Modifier) {
                     created.submitForApproval()
                     session = created
                     sessionStatus = created.status
+                    agentError = null
                 }
             },
             enabled = confirmed,
@@ -286,14 +243,141 @@ fun HackingScreen(modifier: Modifier = Modifier) {
                 onAbort = {
                     activeSession.abort()
                     sessionStatus = activeSession.status
+                    approvalDeferred?.complete(false)
                 },
             )
         }
 
         Spacer(Modifier.height(18.dp))
-        SectionTitle("TOOLS", "${registry.all().size} IN CONTRACT")
+        SectionTitle("AGENT", "QWEN3.5-4B · TOOL CALLING")
         Text(
-            text = "Phase 0 has no execution. Active/destructive leaves require an approved engagement plus a per-call approval; planned probes stay visible but unavailable.",
+            text = "Local Qwen3.5-4B plans up to 3 tool rounds. Read-only tools execute inside an approved engagement; active tools pause for a one-time approval on every call. Out-of-scope targets are denied.",
+            style = MaterialTheme.typography.bodySmall,
+            color = ReProbeColors.TextSecondary,
+        )
+        Spacer(Modifier.height(8.dp))
+        OutlinedTextField(
+            value = objective,
+            onValueChange = {
+                objective = it
+                agentError = null
+            },
+            modifier = Modifier.fillMaxWidth(),
+            minLines = 2,
+            label = {
+                Text("OBJECTIVE", style = MaterialTheme.typography.labelSmall)
+            },
+        )
+        if (agentError != null) {
+            Spacer(Modifier.height(4.dp))
+            Text(
+                text = "ERROR // $agentError",
+                style = MaterialTheme.typography.labelSmall,
+                color = ReProbeColors.Danger,
+            )
+        }
+        Spacer(Modifier.height(8.dp))
+        Button(
+            onClick = {
+                val activeSession = session
+                when {
+                    activeSession == null -> agentError = "Create a scoped engagement first."
+                    activeSession.status != EngagementStatus.APPROVED ->
+                        agentError = "Approve the engagement before running the agent."
+                    objective.isBlank() -> agentError = "Enter an objective."
+                    agentRunning -> Unit
+                    else -> {
+                        agentRunning = true
+                        agentLogs = emptyList()
+                        agentResult = null
+                        agentError = null
+                        scope.launch {
+                            val result = agent.run(
+                                session = activeSession,
+                                objective = objective.trim(),
+                                onLog = { line -> agentLogs = agentLogs + line },
+                                requestApproval = { request ->
+                                    val deferred = CompletableDeferred<Boolean>()
+                                    pendingApproval = request
+                                    approvalDeferred = deferred
+                                    try {
+                                        deferred.await()
+                                    } finally {
+                                        pendingApproval = null
+                                        approvalDeferred = null
+                                    }
+                                },
+                            )
+                            agentResult = result
+                            agentRunning = false
+                        }
+                    }
+                }
+            },
+            enabled = !agentRunning,
+        ) {
+            Text(
+                text = if (agentRunning) "AGENT RUNNING…" else "RUN AGENT",
+                style = MaterialTheme.typography.labelMedium,
+                color = Color.White,
+            )
+        }
+        if (agentResult != null) {
+            Spacer(Modifier.height(8.dp))
+            Surface(
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(8.dp),
+                color = ReProbeColors.Steel,
+                border = BorderStroke(1.dp, ReProbeColors.Border),
+            ) {
+                Column(modifier = Modifier.padding(11.dp)) {
+                    Text(
+                        text = "AGENT RESULT",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = ReProbeColors.Crimson,
+                    )
+                    Spacer(Modifier.height(4.dp))
+                    Text(
+                        text = agentResult ?: "",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = ReProbeColors.TextPrimary,
+                    )
+                }
+            }
+        }
+        if (agentLogs.isNotEmpty()) {
+            Spacer(Modifier.height(8.dp))
+            Surface(
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(8.dp),
+                color = ReProbeColors.Steel,
+                border = BorderStroke(1.dp, ReProbeColors.Border),
+            ) {
+                Column(modifier = Modifier.padding(11.dp)) {
+                    Text(
+                        text = "AGENT TRACE",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = ReProbeColors.Crimson,
+                    )
+                    Spacer(Modifier.height(4.dp))
+                    agentLogs.forEach { line ->
+                        Text(
+                            text = line,
+                            style = MaterialTheme.typography.labelSmall.copy(
+                                fontFamily = FontFamily.Monospace,
+                                lineHeight = 16.sp,
+                            ),
+                            color = ReProbeColors.TextSecondary,
+                        )
+                    }
+                }
+            }
+        }
+
+        Spacer(Modifier.height(18.dp))
+        SectionTitle("TOOLS", "${registry.all().size} LIVE IN CONTRACT")
+        Text(
+            text = "Live tools execute only inside an approved engagement. ACTIVE tools need a single-use per-call approval; out-of-scope targets are denied. Raw USB endpoint workbench and RE binary teardown stay manual-only and are never exposed to the agent.",
             style = MaterialTheme.typography.bodySmall,
             color = ReProbeColors.TextSecondary,
         )
@@ -336,6 +420,60 @@ fun HackingScreen(modifier: Modifier = Modifier) {
 
     selectedSkill?.let { skill ->
         SkillDialog(skill = skill, onDismiss = { selectedSkill = null })
+    }
+
+    pendingApproval?.let { request ->
+        AlertDialog(
+            onDismissRequest = { approvalDeferred?.complete(false) },
+            title = {
+                Text(
+                    text = "APPROVE ACTIVE TOOL CALL",
+                    style = MaterialTheme.typography.titleMedium,
+                )
+            },
+            text = {
+                Column {
+                    Text(
+                        text = "${request.tool.spec.title} (${request.tool.spec.id})",
+                        style = MaterialTheme.typography.labelLarge,
+                        color = ReProbeColors.TextPrimary,
+                    )
+                    Spacer(Modifier.height(4.dp))
+                    Text(
+                        text = "Risk: ${request.tool.spec.risk.name}",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = ReProbeColors.Warning,
+                    )
+                    Text(
+                        text = "Target: ${request.target ?: "(none)"}",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = ReProbeColors.TextPrimary,
+                    )
+                    Spacer(Modifier.height(4.dp))
+                    Text(
+                        text = "Arguments: ${request.call.function.arguments}",
+                        style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
+                        color = ReProbeColors.TextSecondary,
+                    )
+                    Spacer(Modifier.height(6.dp))
+                    Text(
+                        text = "This approves one call for this exact target only.",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = ReProbeColors.TextSecondary,
+                    )
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { approvalDeferred?.complete(true) }) {
+                    Text("APPROVE ONCE", style = MaterialTheme.typography.labelSmall)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { approvalDeferred?.complete(false) }) {
+                    Text("REJECT", style = MaterialTheme.typography.labelSmall)
+                }
+            },
+        )
     }
 }
 
@@ -485,14 +623,14 @@ private fun EngagementCard(
                 }
                 EngagementStatus.APPROVED -> {
                     Text(
-                        text = "Approved. Active tools still require a per-call approval; Phase 0 executes nothing.",
+                        text = "Approved. Read-only tools can run; active tools pause for a single-use approval on every call.",
                         style = MaterialTheme.typography.bodySmall,
                         color = ReProbeColors.Online,
                     )
                 }
                 else -> {
                     Text(
-                        text = "Session is ${displayStatus.name.lowercase()}; no tool execution is available.",
+                        text = "Session is ${displayStatus.name.lowercase()}; tool calls are denied.",
                         style = MaterialTheme.typography.bodySmall,
                         color = ReProbeColors.TextSecondary,
                     )

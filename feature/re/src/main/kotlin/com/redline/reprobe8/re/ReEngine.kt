@@ -103,9 +103,10 @@ object ReEngine {
             val elfData = bytes.u8(5)
             val format = when {
                 elfClass == 2 && elfData == 1 -> "ELF64 little-endian"
-                elfClass == 2 -> "ELF64 big-endian"
+                elfClass == 2 && elfData == 2 -> "ELF64 big-endian"
                 elfClass == 1 && elfData == 1 -> "ELF32 little-endian"
-                else -> "ELF32 big-endian"
+                elfClass == 1 && elfData == 2 -> "ELF32 big-endian"
+                else -> null
             }
             add(0, 4, "format", format)
             val little = elfData == 1
@@ -187,7 +188,7 @@ object ReEngine {
         }
         if (bytes.startsWith(0x64, 0x65, 0x78, 0x0A)) {
             add(0, 4, "format", "DEX")
-            add(4, 4, "version", bytes.ascii(4, 4))
+            add(4, 3, "version", bytes.ascii(4, 3))
             add(8, 4, "checksum", bytes.u32le(8)?.let { "0x${hex(it, 8)}" })
             add(32, 4, "file_size", bytes.u32le(32)?.toString())
             add(36, 4, "header_size", bytes.u32le(36)?.toString())
@@ -208,6 +209,13 @@ object ReEngine {
             add(28, 4, "page_count", bytes.u32be(28)?.toString())
             return fields
         }
+        if (bytes.startsWith(0x52, 0x49, 0x46, 0x46) && bytes.ascii(8, 4) == "WEBP") {
+            add(0, 4, "format", "RIFF / WebP")
+            add(4, 4, "riff_size", bytes.u32le(4)?.let { "$it bytes" })
+            add(8, 4, "fourcc", bytes.ascii(8, 4))
+            add(12, 4, "first_chunk", bytes.ascii(12, 4))
+            return fields
+        }
         if (bytes.isNotEmpty()) {
             val headerSize = minOf(16, bytes.size)
             add(
@@ -222,13 +230,21 @@ object ReEngine {
         return fields
     }
 
-    fun extractStrings(bytes: ByteArray, minLength: Int = 4, maxStrings: Int = 200): List<String> {
+    fun extractStrings(
+        bytes: ByteArray,
+        minLength: Int = 4,
+        maxStrings: Int = 200,
+        maxStringLength: Int = 200,
+    ): List<String> {
+        if (minLength <= 0 || maxStrings <= 0 || maxStringLength <= 0) return emptyList()
         val results = mutableListOf<String>()
         val current = StringBuilder()
         for (byte in bytes) {
             val value = byte.toInt() and 0xFF
             if (value in 0x20..0x7E) {
-                current.append(value.toChar())
+                if (current.length < maxStringLength) {
+                    current.append(value.toChar())
+                }
             } else {
                 if (current.length >= minLength) {
                     results += current.toString()

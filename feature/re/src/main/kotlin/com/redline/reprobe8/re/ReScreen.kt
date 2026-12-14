@@ -27,10 +27,12 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -46,11 +48,14 @@ import com.redline.reprobe8.rea.McpTool
 import com.redline.reprobe8.rea.ReaMcpClient
 import java.io.InputStream
 import java.util.Locale
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 private const val MAX_FILE_BYTES = 2 * 1024 * 1024
+private const val MAX_REA_OUTPUT_CHARS = 12_000
 
 @Composable
 fun ReScreen(modifier: Modifier = Modifier) {
@@ -69,6 +74,8 @@ fun ReScreen(modifier: Modifier = Modifier) {
             fileName = displayName(context, uri)
             isReading = true
             error = null
+            analysis = null
+            truncated = false
             scope.launch {
                 runCatching {
                     withContext(Dispatchers.IO) {
@@ -87,20 +94,32 @@ fun ReScreen(modifier: Modifier = Modifier) {
     }
 
     var reaEndpoint by rememberSaveable { mutableStateOf("http://127.0.0.1:8765/mcp") }
+    var reaArgs by rememberSaveable { mutableStateOf("{}") }
     var reaClient by remember { mutableStateOf<ReaMcpClient?>(null) }
     var reaTools by remember { mutableStateOf<List<McpTool>>(emptyList()) }
     var reaStatus by remember { mutableStateOf("NOT CONNECTED") }
     var reaOutput by remember { mutableStateOf<String?>(null) }
     var reaBusy by remember { mutableStateOf(false) }
+    val latestReaClient by rememberUpdatedState(reaClient)
+
+    DisposableEffect(Unit) {
+        onDispose {
+            latestReaClient?.let { client ->
+                CoroutineScope(SupervisorJob() + Dispatchers.IO).launch { client.disconnect() }
+            }
+        }
+    }
 
     fun connectRea() {
         if (reaBusy) return
         reaBusy = true
         reaOutput = null
         reaStatus = "CONNECTING…"
+        val previous = reaClient
         val client = ReaMcpClient(reaEndpoint.trim())
-        reaClient = client
         scope.launch {
+            previous?.let { old -> withContext(Dispatchers.IO) { old.disconnect() } }
+            reaClient = client
             val result = withContext(Dispatchers.IO) { client.connect() }
             when (result) {
                 is McpResult.Success -> {
@@ -110,9 +129,24 @@ fun ReScreen(modifier: Modifier = Modifier) {
                 is McpResult.Failure -> {
                     reaTools = emptyList()
                     reaStatus = "FAILED"
-                    reaOutput = result.message
+                    reaOutput = result.message.take(MAX_REA_OUTPUT_CHARS)
                 }
             }
+            reaBusy = false
+        }
+    }
+
+    fun disconnectRea() {
+        val client = reaClient ?: return
+        if (reaBusy) return
+        reaBusy = true
+        reaStatus = "DISCONNECTING…"
+        scope.launch {
+            val result = withContext(Dispatchers.IO) { client.disconnect() }
+            reaClient = null
+            reaTools = emptyList()
+            reaStatus = "NOT CONNECTED"
+            reaOutput = (result as? McpResult.Failure)?.message
             reaBusy = false
         }
     }
@@ -122,11 +156,17 @@ fun ReScreen(modifier: Modifier = Modifier) {
         if (reaBusy) return
         reaBusy = true
         reaOutput = "CALLING ${tool.name}…"
+        val arguments = reaArgs.ifBlank { "{}" }
         scope.launch {
-            val result = withContext(Dispatchers.IO) { client.callTool(tool.name, "{}") }
-            reaOutput = when (result) {
+            val result = withContext(Dispatchers.IO) { client.callTool(tool.name, arguments) }
+            val raw = when (result) {
                 is McpResult.Success -> result.value
                 is McpResult.Failure -> result.message
+            }
+            reaOutput = if (raw.length > MAX_REA_OUTPUT_CHARS) {
+                raw.take(MAX_REA_OUTPUT_CHARS) + "\n… [truncated ${raw.length - MAX_REA_OUTPUT_CHARS} chars]"
+            } else {
+                raw
             }
             reaBusy = false
         }
@@ -311,16 +351,33 @@ fun ReScreen(modifier: Modifier = Modifier) {
                 reaEndpoint = it
                 reaStatus = "NOT CONNECTED"
                 reaTools = emptyList()
+                reaClient?.let { old ->
+                    CoroutineScope(SupervisorJob() + Dispatchers.IO).launch { old.disconnect() }
+                }
                 reaClient = null
             },
             modifier = Modifier.fillMaxWidth(),
             singleLine = true,
+            enabled = !reaBusy,
             label = { Text("REA MCP ENDPOINT", style = MaterialTheme.typography.labelSmall) },
+        )
+        Spacer(Modifier.height(6.dp))
+        OutlinedTextField(
+            value = reaArgs,
+            onValueChange = { reaArgs = it },
+            modifier = Modifier.fillMaxWidth(),
+            singleLine = true,
+            label = { Text("TOOL ARGUMENTS (JSON OBJECT)", style = MaterialTheme.typography.labelSmall) },
         )
         Spacer(Modifier.height(6.dp))
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
             Button(onClick = { connectRea() }, enabled = !reaBusy) {
                 Text("CONNECT & LIST TOOLS", style = MaterialTheme.typography.labelSmall, color = Color.White)
+            }
+            if (reaClient != null) {
+                TextButton(onClick = { disconnectRea() }, enabled = !reaBusy) {
+                    Text("DISCONNECT", style = MaterialTheme.typography.labelSmall, color = ReProbeColors.Crimson)
+                }
             }
             Text(
                 text = reaStatus,
@@ -330,7 +387,7 @@ fun ReScreen(modifier: Modifier = Modifier) {
         }
         Spacer(Modifier.height(6.dp))
         Text(
-            text = "On your PC: npx -y rea-agents@7.0.0 mcp --http --port 8765 · adb forward tcp:8765 tcp:8765. Loopback only.",
+            text = "On your PC: npx -y rea-agents@7.0.0 mcp --http --port 8765 · adb reverse tcp:8765 tcp:8765. Loopback only.",
             style = MaterialTheme.typography.labelSmall,
             color = ReProbeColors.TextSecondary,
         )

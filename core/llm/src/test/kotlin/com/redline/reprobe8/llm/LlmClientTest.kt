@@ -419,6 +419,35 @@ class LlmClientTest {
     }
 
     @Test
+    fun `streamChat preserves multiple tool calls from message payload without indexes`() = runBlocking {
+        server.enqueue(
+            sseResponse(
+                """{"choices":[{"message":{"role":"assistant","tool_calls":[{"id":"a","type":"function","function":{"name":"first","arguments":"{}"}},{"id":"b","type":"function","function":{"name":"second","arguments":"{\"x\":1}"}}]},"finish_reason":"tool_calls"}]}""",
+                "[DONE]",
+            ),
+        )
+        val events = client.streamChat(
+            ChatRequest(
+                model = "Qwen3.5-4B-IQ4_NL",
+                messages = listOf(ChatMessage.user("go")),
+                tools = listOf(
+                    LlmToolSpec(
+                        function = LlmFunctionSpec(
+                            name = "first",
+                            description = "first",
+                            parameters = buildJsonObject { put("type", "object") },
+                        ),
+                    ),
+                ),
+            ),
+        ).toList()
+        val completed = events.filterIsInstance<ChatStreamEvent.Completed>().single()
+        assertEquals(listOf("a", "b"), completed.toolCalls.map { it.id })
+        assertEquals(listOf("first", "second"), completed.toolCalls.map { it.function.name })
+        assertEquals("""{"x":1}""", completed.toolCalls[1].function.arguments)
+    }
+
+    @Test
     fun `streamChat surfaces malformed sse chunk as failure`() = runBlocking {
         server.enqueue(
             sseResponse(

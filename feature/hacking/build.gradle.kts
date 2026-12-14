@@ -28,9 +28,17 @@ android {
 dependencies {
     implementation(project(":core:plugin-api"))
     implementation(project(":core:agent"))
+    implementation(project(":core:diagnostics"))
+    implementation(project(":core:llm"))
+    implementation(project(":feature:network"))
+    implementation(project(":feature:bluetooth"))
+    implementation(project(":feature:usb"))
+    implementation(project(":feature:self-diag"))
 
     implementation(libs.androidx.core.ktx)
     implementation(libs.androidx.lifecycle.runtime.compose)
+    implementation(libs.kotlinx.coroutines.android)
+    implementation(libs.kotlinx.serialization.json)
 
     implementation(platform(libs.androidx.compose.bom))
     implementation(libs.androidx.compose.ui)
@@ -39,4 +47,5 @@ dependencies {
     implementation(libs.androidx.compose.material3)
 
     testImplementation(libs.junit)
+    testImplementation(libs.kotlinx.coroutines.test)
 }

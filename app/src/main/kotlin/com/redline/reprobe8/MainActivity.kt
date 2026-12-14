@@ -26,6 +26,7 @@ import com.redline.reprobe8.camera.CameraPlugin
 import com.redline.reprobe8.hacking.HackingPlugin
 import com.redline.reprobe8.inference.InferencePlugin
 import com.redline.reprobe8.network.NetworkPlugin
+import com.redline.reprobe8.re.RePlugin
 import com.redline.reprobe8.inference.InferencePromptRelay
 import com.redline.reprobe8.llm.DEFAULT_LLM_BASE_URL
 import com.redline.reprobe8.llm.LlmClient
@@ -83,10 +84,11 @@ fun ReProbeApp(isUnfolded: Boolean) {
             inferencePlugin = InferencePlugin(llmClient),
             selfDiagPlugin = SelfDiagPlugin(),
             usbPlugin = UsbPlugin(),
-            hackingPlugin = HackingPlugin(),
+            hackingPlugin = HackingPlugin(llmClient),
             networkPlugin = NetworkPlugin(),
             bluetoothPlugin = BluetoothPlugin(),
             cameraPlugin = CameraPlugin(),
+            rePlugin = RePlugin(),
         )
     }
     val pluginsByMode = remember(plugins) { plugins.associateBy { it.mode } }

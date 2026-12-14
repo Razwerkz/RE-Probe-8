@@ -28,12 +28,18 @@ data class McpTool(val name: String, val description: String)
 /**
  * Minimal streamable-HTTP MCP client for a PC-hosted REA bridge
  * (`rea mcp --http --port 8765`, reached from the phone via adb forward).
+ *
+ * Follows the MCP lifecycle: initialize (captures Mcp-Session-Id and negotiated
+ * protocol version), notifications/initialized, tools/list with cursor paging,
+ * tools/call, and DELETE cleanup on [disconnect].
  */
 class ReaMcpClient(
     private val endpointUrl: String,
     private val httpClient: OkHttpClient = defaultHttpClient(),
 ) {
     private var sessionId: String? = null
+    private var protocolVersion: String = DEFAULT_PROTOCOL_VERSION
+    private var initialized: Boolean = false
     private var nextId = 1
     private val json = Json {
         ignoreUnknownKeys = true
@@ -41,12 +47,12 @@ class ReaMcpClient(
     }
 
     fun connect(): McpResult<List<McpTool>> {
-        sessionId = null
+        clearSession()
         nextId = 1
         val init = rpc(
             method = "initialize",
             params = buildJsonObject {
-                put("protocolVersion", "2025-06-18")
+                put("protocolVersion", DEFAULT_PROTOCOL_VERSION)
                 putJsonObject("capabilities") {}
                 putJsonObject("clientInfo") {
                     put("name", "REProbe8")
@@ -55,6 +61,13 @@ class ReaMcpClient(
             },
         )
         if (init is McpResult.Failure) return init
+        val initResult = init as McpResult.Success
+        protocolVersion = (initResult.value as? JsonObject)
+            ?.get("protocolVersion")
+            ?.let { runCatching { it.jsonPrimitive.contentOrNull }.getOrNull() }
+            ?.takeIf { it.isNotBlank() }
+            ?: DEFAULT_PROTOCOL_VERSION
+        initialized = true
         val notification = sendNotification(
             method = "notifications/initialized",
             params = buildJsonObject {},
@@ -64,31 +77,66 @@ class ReaMcpClient(
     }
 
     fun listTools(): McpResult<List<McpTool>> {
-        return when (val result = rpc("tools/list", buildJsonObject {})) {
-            is McpResult.Failure -> result
-            is McpResult.Success -> {
-                val tools = (result.value as? JsonObject)
-                    ?.get("tools")
-                    ?.jsonArray
-                    ?.mapNotNull { element ->
-                        val obj = element as? JsonObject ?: return@mapNotNull null
-                        val name = obj["name"]?.jsonPrimitive?.contentOrNull ?: return@mapNotNull null
-                        McpTool(
-                            name = name,
-                            description = obj["description"]?.jsonPrimitive?.contentOrNull.orEmpty(),
-                        )
+        if (!initialized) {
+            return McpResult.Failure("REA bridge is not connected; connect first.")
+        }
+        val collected = mutableListOf<McpTool>()
+        val seenCursors = mutableSetOf<String>()
+        var cursor: String? = null
+        var restartedAfterCursorError = false
+        var pages = 0
+        while (pages < MAX_LIST_PAGES) {
+            pages++
+            val params = buildJsonObject {
+                if (cursor != null) put("cursor", cursor)
+            }
+            when (val result = rpc("tools/list", params)) {
+                is McpResult.Failure -> {
+                    if (cursor != null && !restartedAfterCursorError) {
+                        // Catalog changed mid-listing: restart once without a cursor.
+                        restartedAfterCursorError = true
+                        cursor = null
+                        collected.clear()
+                        seenCursors.clear()
+                        pages = 0
+                        continue
                     }
-                    ?: emptyList()
-                McpResult.Success(tools)
+                    return result
+                }
+                is McpResult.Success -> {
+                    val obj = result.value as? JsonObject
+                        ?: return McpResult.Failure("REA tools/list returned a non-object result.")
+                    val tools = obj["tools"]?.let { element ->
+                        runCatching { element.jsonArray }.getOrNull()
+                    }?.mapNotNull { element ->
+                        val tool = element as? JsonObject ?: return@mapNotNull null
+                        val name = runCatching { tool["name"]?.jsonPrimitive?.contentOrNull }.getOrNull()
+                            ?: return@mapNotNull null
+                        val description = runCatching {
+                            tool["description"]?.jsonPrimitive?.contentOrNull
+                        }.getOrNull().orEmpty()
+                        McpTool(name = name, description = description)
+                    }.orEmpty()
+                    collected += tools
+                    val nextCursor = runCatching {
+                        obj["nextCursor"]?.jsonPrimitive?.contentOrNull
+                    }.getOrNull()?.takeIf { it.isNotBlank() }
+                    if (nextCursor == null) return McpResult.Success(collected)
+                    if (!seenCursors.add(nextCursor)) {
+                        return McpResult.Failure("REA tools/list repeated a pagination cursor.")
+                    }
+                    cursor = nextCursor
+                }
             }
         }
+        return McpResult.Failure("REA tools/list exceeded $MAX_LIST_PAGES pages.")
     }
 
     fun callTool(name: String, argumentsJson: String = "{}"): McpResult<String> {
-        if (sessionId == null) {
+        if (!initialized) {
             return McpResult.Failure("REA bridge is not connected; connect first.")
         }
-        val arguments = runCatching { json.parseToJsonElement(argumentsJson).jsonObject }.getOrNull()
+        val arguments = runCatching { json.parseToJsonElement(argumentsJson.ifBlank { "{}" }).jsonObject }.getOrNull()
             ?: return McpResult.Failure("Tool arguments must be a JSON object.")
         return when (
             val result = rpc(
@@ -101,16 +149,59 @@ class ReaMcpClient(
         ) {
             is McpResult.Failure -> result
             is McpResult.Success -> {
-                val content = (result.value as? JsonObject)
+                val payload = result.value as? JsonObject
+                val content = payload
                     ?.get("content")
-                    ?.jsonArray
+                    ?.let { runCatching { it.jsonArray }.getOrNull() }
                     ?.mapNotNull { item ->
-                        (item as? JsonObject)?.get("text")?.jsonPrimitive?.contentOrNull
+                        runCatching { (item as? JsonObject)?.get("text")?.jsonPrimitive?.contentOrNull }.getOrNull()
                     }
                     ?.joinToString("\n")
-                McpResult.Success(content?.takeIf { it.isNotBlank() } ?: result.value.toString())
+                val text = content?.takeIf { it.isNotBlank() } ?: result.value.toString()
+                val isError = payload?.get("isError")?.let {
+                    runCatching { it.jsonPrimitive.contentOrNull == "true" }.getOrNull()
+                } == true
+                McpResult.Success(if (isError) "Tool error: $text" else text)
             }
         }
+    }
+
+    /** Ends the MCP session with DELETE /mcp and clears local session state. */
+    fun disconnect(): McpResult<Unit> {
+        val hadSession = initialized || sessionId != null
+        val url = endpointUrl.trim().toHttpUrlOrNull()
+        if (!hadSession) return McpResult.Success(Unit)
+        if (url == null) {
+            clearSession()
+            return McpResult.Failure("Invalid REA MCP URL.")
+        }
+        val builder = Request.Builder()
+            .url(url)
+            .delete()
+            .header("Accept", "application/json, text/event-stream")
+        sessionId?.let { builder.header("Mcp-Session-Id", it) }
+        if (initialized) builder.header("MCP-Protocol-Version", protocolVersion)
+        return try {
+            httpClient.newCall(builder.build()).execute().use { response ->
+                if (response.isSuccessful || response.code == 404) {
+                    McpResult.Success(Unit)
+                } else {
+                    McpResult.Failure(
+                        "REA disconnect failed: HTTP ${response.code}",
+                    )
+                }
+            }
+        } catch (error: Exception) {
+            McpResult.Failure("REA disconnect failed: ${error.message ?: error::class.simpleName}")
+        } finally {
+            clearSession()
+        }
+    }
+
+    private fun clearSession() {
+        sessionId = null
+        protocolVersion = DEFAULT_PROTOCOL_VERSION
+        initialized = false
     }
 
     private fun sendNotification(method: String, params: JsonObject): McpResult<Unit> {
@@ -119,7 +210,7 @@ class ReaMcpClient(
             put("method", method)
             put("params", params)
         }
-        return when (val result = execute(body, expectResponse = false)) {
+        return when (val result = execute(body, method = method, expectResponse = false, expectedId = null)) {
             is McpResult.Failure -> result
             is McpResult.Success -> McpResult.Success(Unit)
         }
@@ -133,15 +224,19 @@ class ReaMcpClient(
             put("method", method)
             put("params", params)
         }
-        return when (val response = execute(body, expectResponse = true)) {
+        return when (val response = execute(body, method = method, expectResponse = true, expectedId = id)) {
             is McpResult.Failure -> response
             is McpResult.Success -> {
                 val responseJson = response.value as? JsonObject
                     ?: return McpResult.Failure("REA returned a non-object JSON-RPC response.")
                 val error = responseJson["error"] as? JsonObject
                 if (error != null) {
-                    val message = error["message"]?.jsonPrimitive?.contentOrNull ?: "JSON-RPC error"
-                    val code = error["code"]?.jsonPrimitive?.contentOrNull
+                    val message = error["message"]?.let {
+                        runCatching { it.jsonPrimitive.contentOrNull }.getOrNull()
+                    } ?: "JSON-RPC error"
+                    val code = error["code"]?.let {
+                        runCatching { it.jsonPrimitive.contentOrNull }.getOrNull()
+                    }
                     return McpResult.Failure(
                         "REA error${if (code != null) " ($code)" else ""}: $message",
                     )
@@ -153,25 +248,29 @@ class ReaMcpClient(
         }
     }
 
-    private fun execute(body: JsonObject, expectResponse: Boolean): McpResult<JsonElement> {
+    private fun execute(
+        body: JsonObject,
+        method: String,
+        expectResponse: Boolean,
+        expectedId: Int?,
+    ): McpResult<JsonElement> {
         val url = endpointUrl.trim().toHttpUrlOrNull()
             ?: return McpResult.Failure("Invalid REA MCP URL.")
-        val method = body["method"]?.jsonPrimitive?.contentOrNull
         val builder = Request.Builder()
             .url(url)
             .header("Content-Type", "application/json")
             .header("Accept", "application/json, text/event-stream")
             .post(body.toString().toRequestBody(JSON_MEDIA))
         sessionId?.let { builder.header("Mcp-Session-Id", it) }
-        if (sessionId != null && method != "initialize") {
-            builder.header("MCP-Protocol-Version", "2025-06-18")
+        if (method != "initialize" && (initialized || sessionId != null)) {
+            builder.header("MCP-Protocol-Version", protocolVersion)
         }
         return try {
             httpClient.newCall(builder.build()).execute().use { response ->
                 val responseSession = response.header("Mcp-Session-Id")
                 if (!responseSession.isNullOrBlank()) sessionId = responseSession
                 if (!response.isSuccessful) {
-                    val text = response.body.string().take(200)
+                    val text = response.body.string().take(300)
                     return McpResult.Failure(
                         "REA HTTP ${response.code}${if (text.isNotBlank()) ": $text" else ""}",
                     )
@@ -179,13 +278,10 @@ class ReaMcpClient(
                 if (!expectResponse) return McpResult.Success(JsonNull)
                 val responseText = response.body.string()
                 val contentType = response.header("Content-Type").orEmpty()
-                val payload = if (contentType.contains("text/event-stream")) {
-                    extractSseJson(responseText)
-                } else {
-                    responseText
+                if (responseText.isBlank()) {
+                    return McpResult.Failure("REA returned an empty response.")
                 }
-                if (payload.isBlank()) return McpResult.Failure("REA returned an empty response.")
-                val parsed = runCatching { json.parseToJsonElement(payload) }.getOrNull()
+                val parsed = parseResponseBody(responseText, contentType, expectedId)
                     ?: return McpResult.Failure("REA returned invalid JSON.")
                 McpResult.Success(parsed)
             }
@@ -194,16 +290,56 @@ class ReaMcpClient(
         }
     }
 
-    private fun extractSseJson(text: String): String {
-        val dataLines = text
-            .replace("\r\n", "\n")
-            .split('\n')
-            .filter { it.startsWith("data:") }
-            .map { it.removePrefix("data:").trimStart() }
-        return dataLines.firstOrNull { it.trim().startsWith("{") } ?: dataLines.joinToString("\n")
+    private fun parseResponseBody(
+        text: String,
+        contentType: String,
+        expectedId: Int?,
+    ): JsonElement? {
+        if (!contentType.contains("text/event-stream", ignoreCase = true)) {
+            return runCatching { json.parseToJsonElement(text) }.getOrNull()
+        }
+        val payloads = mutableListOf<String>()
+        val current = StringBuilder()
+        fun flush() {
+            if (current.isNotEmpty()) {
+                payloads += current.toString()
+                current.clear()
+            }
+        }
+        for (line in text.replace("\r\n", "\n").split('\n')) {
+            when {
+                line.isEmpty() -> flush()
+                line.startsWith("data:") -> {
+                    val value = line.removePrefix("data:").removePrefix(" ")
+                    if (current.isNotEmpty()) current.append('\n')
+                    current.append(value)
+                }
+            }
+        }
+        flush()
+        if (payloads.isEmpty()) {
+            return runCatching { json.parseToJsonElement(text.trim()) }.getOrNull()
+        }
+        val parsed = payloads.mapNotNull { payload ->
+            runCatching { json.parseToJsonElement(payload) }.getOrNull()
+        }
+        if (expectedId != null) {
+            parsed.firstOrNull { element ->
+                val id = (element as? JsonObject)?.get("id")?.let {
+                    runCatching { it.jsonPrimitive.contentOrNull }.getOrNull()
+                }
+                id == expectedId.toString()
+            }?.let { return it }
+        }
+        return parsed.firstOrNull { element ->
+            val obj = element as? JsonObject
+            obj != null && (obj.containsKey("result") || obj.containsKey("error"))
+        } ?: parsed.firstOrNull()
     }
 
     companion object {
+        const val DEFAULT_PROTOCOL_VERSION = "2025-06-18"
+        private const val MAX_LIST_PAGES = 50
         private val JSON_MEDIA = "application/json; charset=utf-8".toMediaType()
 
         fun defaultHttpClient(): OkHttpClient = OkHttpClient.Builder()
