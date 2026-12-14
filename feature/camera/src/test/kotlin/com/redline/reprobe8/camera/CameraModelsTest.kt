@@ -111,6 +111,17 @@ class CameraModelsTest {
     }
 
     @Test
+    fun `torch is an independent control limited to loupe and low light modes`() {
+        assertFalse(CameraTuning.shouldEnableTorch(CameraMode.LOW_LIGHT, torchRequested = false))
+        assertTrue(CameraTuning.shouldEnableTorch(CameraMode.LOW_LIGHT, torchRequested = true))
+        assertTrue(CameraTuning.shouldEnableTorch(CameraMode.PCB_LOUPE, torchRequested = true))
+        assertFalse(CameraTuning.shouldEnableTorch(CameraMode.PCB_LOUPE, torchRequested = false))
+        assertFalse(CameraTuning.shouldEnableTorch(CameraMode.OCR_BARCODE, torchRequested = true))
+        assertFalse(CameraTuning.shouldEnableTorch(CameraMode.NIR_UVC, torchRequested = true))
+        assertFalse(CameraTuning.shouldEnableTorch(CameraMode.PWM_VIEWER, torchRequested = true))
+    }
+
+    @Test
     fun `exposure boost picks maximum positive compensation`() {
         assertNull(CameraTuning.exposureIndexForBoost(null, boost = true))
         assertNull(CameraTuning.exposureIndexForBoost(-2..4, boost = false))

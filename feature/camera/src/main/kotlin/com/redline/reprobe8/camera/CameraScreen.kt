@@ -218,8 +218,7 @@ fun CameraScreen(modifier: Modifier = Modifier) {
     LaunchedEffect(cameraReady, mode, torchOn, lowLightBoost, exposureMin, exposureMax) {
         val camera = cameraRef ?: return@LaunchedEffect
         if (!cameraReady) return@LaunchedEffect
-        val desiredTorch = (mode == CameraMode.LOW_LIGHT && lowLightBoost) ||
-            (mode == CameraMode.PCB_LOUPE && torchOn)
+        val desiredTorch = CameraTuning.shouldEnableTorch(mode, torchOn)
         safely { camera.cameraControl.enableTorch(desiredTorch) }
         val exposure = CameraTuning.exposureIndexForBoost(
             range = if (exposureMax > exposureMin || exposureMax != 0) exposureMin..exposureMax else null,
@@ -288,6 +287,12 @@ fun CameraScreen(modifier: Modifier = Modifier) {
                     selected = candidate == mode,
                     onClick = {
                         mode = candidate
+                        if (candidate != CameraMode.PCB_LOUPE && candidate != CameraMode.LOW_LIGHT) {
+                            torchOn = false
+                        }
+                        if (candidate != CameraMode.LOW_LIGHT) {
+                            lowLightBoost = false
+                        }
                         status = null
                     },
                 )
@@ -388,6 +393,17 @@ fun CameraScreen(modifier: Modifier = Modifier) {
                         color = Color.White,
                     )
                 }
+                Spacer(Modifier.height(6.dp))
+                TextButton(
+                    onClick = { torchOn = !torchOn },
+                    enabled = cameraReady,
+                ) {
+                    Text(
+                        text = if (torchOn) "TORCH ON" else "TORCH OFF",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = if (torchOn) ReProbeColors.Warning else ReProbeColors.Crimson,
+                    )
+                }
             }
 
             CameraMode.NIR_UVC -> {
@@ -423,7 +439,7 @@ fun CameraScreen(modifier: Modifier = Modifier) {
 
         Spacer(Modifier.height(14.dp))
         Text(
-            text = "Camera analysis is passive and read-only. Torch and exposure boost are the only camera-control changes and reset when toggled off or leaving the mode.",
+            text = "Camera analysis is passive and read-only. Torch and low-light exposure boost are independent controls available in PCB LOUPE / NV LOW LIGHT and reset when toggled off or leaving the mode.",
             style = MaterialTheme.typography.labelSmall,
             color = ReProbeColors.TextSecondary,
         )

@@ -5,7 +5,7 @@ const val PERMISSION_CAMERA = "android.permission.CAMERA"
 enum class CameraMode(val label: String, val description: String) {
     PCB_LOUPE("PCB LOUPE", "Magnified camera view for board inspection."),
     OCR_BARCODE("OCR / BARCODE", "On-device text and barcode recognition."),
-    LOW_LIGHT("NV LOW LIGHT", "Max exposure compensation plus torch boost."),
+    LOW_LIGHT("NV LOW LIGHT", "Max exposure compensation boost; torch is a separate control."),
     NIR_UVC("NIR / UVC", "Luminance hotspot readout and external UVC camera availability."),
     PWM_VIEWER("PWM / LED", "Frame-rate-limited luminance waveform viewer."),
 }
@@ -91,4 +91,7 @@ class FrameThrottle(private val minIntervalMs: Long) {
 object CameraTuning {
     fun exposureIndexForBoost(range: IntRange?, boost: Boolean): Int? =
         if (range == null || !boost) null else range.last.coerceAtLeast(0)
+
+    fun shouldEnableTorch(mode: CameraMode, torchRequested: Boolean): Boolean =
+        torchRequested && (mode == CameraMode.PCB_LOUPE || mode == CameraMode.LOW_LIGHT)
 }
