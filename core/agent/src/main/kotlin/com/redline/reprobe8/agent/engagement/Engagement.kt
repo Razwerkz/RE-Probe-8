@@ -57,6 +57,7 @@ class EngagementSession private constructor(
 
     fun pause(): Boolean {
         if (status != EngagementStatus.APPROVED) return false
+        approvedToolCalls.clear()
         status = EngagementStatus.PAUSED
         return true
     }
@@ -69,12 +70,14 @@ class EngagementSession private constructor(
 
     fun abort(): Boolean {
         if (status in TERMINAL_ENGAGEMENT_STATES) return false
+        approvedToolCalls.clear()
         status = EngagementStatus.ABORTED
         return true
     }
 
     fun complete(): Boolean {
         if (status != EngagementStatus.APPROVED && status != EngagementStatus.PAUSED) return false
+        approvedToolCalls.clear()
         status = EngagementStatus.COMPLETED
         return true
     }
@@ -84,6 +87,9 @@ class EngagementSession private constructor(
             return ToolAuthorization.Denied(
                 "Engagement is ${status.name.lowercase()}; approve it before any tool call.",
             )
+        }
+        if (tool.risk != ToolRisk.READ_ONLY && target.isNullOrBlank()) {
+            return ToolAuthorization.Denied("Active tools require an explicit in-scope target.")
         }
         if (target != null && !scope.isInScope(target)) {
             return ToolAuthorization.Denied("Target is outside the approved engagement scope.")
@@ -95,7 +101,7 @@ class EngagementSession private constructor(
             return ToolAuthorization.Allowed
         }
         val key = tool.id to target?.trim()?.lowercase()
-        return if (approvedToolCalls.contains(key)) {
+        return if (approvedToolCalls.remove(key)) {
             ToolAuthorization.Allowed
         } else {
             ToolAuthorization.NeedsApproval(toolId = tool.id, target = target)
@@ -104,8 +110,9 @@ class EngagementSession private constructor(
 
     fun approveToolCall(toolId: String, target: String?): Boolean {
         if (status != EngagementStatus.APPROVED) return false
-        if (target != null && !scope.isInScope(target)) return false
-        approvedToolCalls += toolId to target?.trim()?.lowercase()
+        if (target.isNullOrBlank()) return false
+        if (!scope.isInScope(target)) return false
+        approvedToolCalls += toolId to target.trim().lowercase()
         return true
     }
 

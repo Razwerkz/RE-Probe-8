@@ -86,6 +86,51 @@ class EngagementTest {
     }
 
     @Test
+    fun `active and destructive tools require an explicit target`() {
+        val session = EngagementSession.create(scope)!!
+        session.submitForApproval()
+        session.approve()
+
+        assertTrue(
+            session.authorizeTool(tool(id = "net.scan", risk = ToolRisk.ACTIVE), null)
+                is ToolAuthorization.Denied,
+        )
+        assertTrue(
+            session.authorizeTool(tool(id = "usb.raw", risk = ToolRisk.DESTRUCTIVE), null)
+                is ToolAuthorization.Denied,
+        )
+        assertFalse(session.approveToolCall("net.scan", null))
+    }
+
+    @Test
+    fun `approved active tool calls are single use`() {
+        val session = EngagementSession.create(scope)!!
+        session.submitForApproval()
+        session.approve()
+        val active = tool(id = "net.scan", risk = ToolRisk.ACTIVE)
+        val target = "192.168.1.10"
+
+        assertTrue(session.approveToolCall(active.id, target))
+        assertEquals(ToolAuthorization.Allowed, session.authorizeTool(active, target))
+        assertTrue(session.authorizeTool(active, target) is ToolAuthorization.NeedsApproval)
+        assertFalse(session.approveToolCall(active.id, null))
+    }
+
+    @Test
+    fun `pause revokes outstanding active tool approvals`() {
+        val session = EngagementSession.create(scope)!!
+        session.submitForApproval()
+        session.approve()
+        val active = tool(id = "net.scan", risk = ToolRisk.ACTIVE)
+        val target = "192.168.1.10"
+
+        assertTrue(session.approveToolCall(active.id, target))
+        assertTrue(session.pause())
+        assertTrue(session.resume())
+        assertTrue(session.authorizeTool(active, target) is ToolAuthorization.NeedsApproval)
+    }
+
+    @Test
     fun `planned tools remain visible but cannot execute`() {
         val session = EngagementSession.create(scope)!!
         session.submitForApproval()
