@@ -210,7 +210,11 @@ class InferenceViewModel(private val client: LlmClientApi) : ViewModel() {
                 )
             }
         }
-        val trimmed = ContextTrimmer.trim(history, model.id)
+        val trimmed = ContextTrimmer.trim(
+            history,
+            model.id,
+            budgetTokens = (model.contextLimit - ContextTrimmer.SAFETY_MARGIN_TOKENS).coerceAtLeast(1),
+        )
         val request = ChatRequest(
             model = model.id,
             messages = trimmed,

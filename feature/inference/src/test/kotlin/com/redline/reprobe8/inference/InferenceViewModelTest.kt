@@ -388,6 +388,44 @@ class InferenceViewModelTest {
         )
     }
 
+    @Test
+    fun `nano runtime token limit drives inference trimming budget`() = runTest(testDispatcher) {
+        val client = FakeLlmClient().apply {
+            modelsResult = listOf(
+                LlmModel(
+                    id = GEMINI_NANO_MODEL_ID,
+                    contextLimit = 32_768,
+                    status = ModelLoadStatus.LOADED,
+                    displayName = "Gemini Nano (AICore)",
+                ),
+            )
+            streamFactory = {
+                flowOf(
+                    ChatStreamEvent.ContentDelta("ok"),
+                    ChatStreamEvent.Completed(
+                        finishReason = "stop",
+                        contentChars = 2,
+                        reasoningChars = 0,
+                        truncated = false,
+                    ),
+                )
+            }
+        }
+        val viewModel = InferenceViewModel(client)
+        advanceUntilIdle()
+        for (i in 0 until 8) {
+            viewModel.sendMessage("u$i:" + "a".repeat(2000))
+            advanceUntilIdle()
+        }
+        val lastRequest = client.requests.last()
+        assertEquals(GEMINI_NANO_MODEL_ID, lastRequest.model)
+        assertEquals(16, lastRequest.messages.size)
+        assertTrue(
+            ContextTrimmer.estimateTokens(lastRequest.messages) <=
+                32_768 - ContextTrimmer.SAFETY_MARGIN_TOKENS,
+        )
+    }
+
     private class FakeLlmClient : LlmClientApi {
         var modelsResult: List<LlmModel> = FALLBACK_MODELS
         var fetchModelsCalls: Int = 0

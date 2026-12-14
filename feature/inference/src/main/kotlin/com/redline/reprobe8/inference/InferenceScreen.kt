@@ -403,7 +403,7 @@ private fun EmptyChatState(state: InferenceUiState) {
         )
         Spacer(Modifier.height(6.dp))
         Text(
-            text = "Ask the on-device llama.cpp server for hardware diagnostics, snapshot analysis or reverse-engineering notes. The server runs inside Termux; RE Probe 8 only talks to its local HTTP endpoint.",
+            text = "Ask the active on-device model for hardware diagnostics, snapshot analysis or reverse-engineering notes. Gemini Nano runs through Android AICore; the local server runs inside Termux. RE Probe 8 never sends prompts off-device.",
             style = MaterialTheme.typography.bodyMedium,
             color = ReProbeColors.TextSecondary,
         )

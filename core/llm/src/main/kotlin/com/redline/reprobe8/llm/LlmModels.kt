@@ -37,7 +37,9 @@ data class LlmModel(
         get() = when {
             contextLimit <= ContextTrimmer.CONTEXT_4K -> "4k"
             contextLimit <= ContextTrimmer.CONTEXT_8K -> "8k"
-            else -> "16k"
+            contextLimit <= ContextTrimmer.CONTEXT_16K -> "16k"
+            contextLimit <= 32_768 -> "32k"
+            else -> "${(contextLimit + 1023) / 1024}k"
         }
 }
 

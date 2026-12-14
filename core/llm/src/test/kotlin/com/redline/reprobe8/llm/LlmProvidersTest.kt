@@ -72,6 +72,7 @@ class LlmProvidersTest {
         assertEquals("8k", LlmModel(id = "gemma-4-E4B-it-Q4_0").contextLabel)
         assertEquals("16k", LlmModel(id = "Qwen3.5-4B-IQ4_NL").contextLabel)
         assertEquals("4k", LlmModel(id = "gemini-nano", displayName = "Gemini Nano (AICore)").contextLabel)
+        assertEquals("32k", LlmModel(id = GEMINI_NANO_MODEL_ID, contextLimit = 32768).contextLabel)
     }
 
     @Test
