@@ -1,0 +1,344 @@
+package com.redline.reprobe8.llm
+
+import java.io.IOException
+import kotlinx.coroutines.flow.take
+import kotlinx.coroutines.flow.toList
+import kotlinx.coroutines.runBlocking
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.boolean
+import kotlinx.serialization.json.int
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
+import okhttp3.mockwebserver.MockResponse
+import okhttp3.mockwebserver.MockWebServer
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertTrue
+import org.junit.Assert.fail
+import org.junit.Before
+import org.junit.Test
+
+class LlmClientTest {
+
+    private lateinit var server: MockWebServer
+    private lateinit var client: LlmClient
+
+    @Before
+    fun setUp() {
+        server = MockWebServer()
+        server.start()
+        client = LlmClient(baseUrl = server.url("/v1").toString())
+    }
+
+    @After
+    fun tearDown() {
+        client.close()
+        server.shutdown()
+    }
+
+    @Test
+    fun `default http client uses contract timeouts`() {
+        val http = LlmClient.defaultHttpClient()
+        assertEquals(15_000L, http.connectTimeoutMillis.toLong())
+        assertEquals(300_000L, http.readTimeoutMillis.toLong())
+        assertEquals(30_000L, http.writeTimeoutMillis.toLong())
+    }
+
+    @Test
+    fun `health is online for 200 status ok`() = runBlocking {
+        server.enqueue(jsonResponse("""{"status":"ok"}"""))
+
+        assertEquals(ServerStatus.ONLINE, client.checkHealth())
+        val recorded = server.takeRequest()
+        assertEquals("GET", recorded.method)
+        assertEquals("/health", recorded.path)
+    }
+
+    @Test
+    fun `health is offline for error response and unreachable server`() = runBlocking {
+        server.enqueue(MockResponse().setResponseCode(503))
+        assertEquals(ServerStatus.OFFLINE, client.checkHealth())
+        assertEquals("/health", server.takeRequest().path)
+
+        server.shutdown()
+        assertEquals(ServerStatus.OFFLINE, client.checkHealth())
+    }
+
+    @Test
+    fun `health flow polls repeatedly and recovers when server comes back`() = runBlocking {
+        server.enqueue(MockResponse().setResponseCode(503))
+        server.enqueue(jsonResponse("""{"status":"ok"}"""))
+
+        val statuses = client.healthFlow(pollIntervalMs = 10L).take(2).toList()
+
+        assertEquals(listOf(ServerStatus.OFFLINE, ServerStatus.ONLINE), statuses)
+        assertEquals("/health", server.takeRequest().path)
+        assertEquals("/health", server.takeRequest().path)
+    }
+
+    @Test
+    fun `fetchModels reads openai list and merges status from root models endpoint`() = runBlocking {
+        server.enqueue(
+            jsonResponse(
+                """{"data":[{"id":"Qwen3.5-2B-IQ4_NL"},{"id":"Qwen3.5-4B-IQ4_NL"},{"id":"gemma-4-E2B-it-Q4_K_M"},{"id":"gemma-4-E4B-it-Q4_0"}]}""",
+            ),
+        )
+        server.enqueue(
+            jsonResponse(
+                """{"data":[
+                    {"id":"Qwen3.5-2B-IQ4_NL","status":{"value":"loaded"}},
+                    {"id":"Qwen3.5-4B-IQ4_NL","status":{"value":"sleeping"}},
+                    {"id":"gemma-4-E2B-it-Q4_K_M","status":{"value":"unloaded"}},
+                    {"id":"gemma-4-E4B-it-Q4_0","status":{"value":"loaded"}}
+                ]}""",
+            ),
+        )
+
+        val models = client.fetchModels()
+
+        assertEquals(
+            listOf("Qwen3.5-2B-IQ4_NL", "Qwen3.5-4B-IQ4_NL", "gemma-4-E2B-it-Q4_K_M", "gemma-4-E4B-it-Q4_0"),
+            models.map { it.id },
+        )
+        assertEquals(
+            listOf(16384, 16384, 16384, 8192),
+            models.map { it.contextLimit },
+        )
+        assertEquals(
+            listOf(ModelLoadStatus.LOADED, ModelLoadStatus.SLEEPING, ModelLoadStatus.UNLOADED, ModelLoadStatus.LOADED),
+            models.map { it.status },
+        )
+        assertEquals("/v1/models", server.takeRequest().path)
+        assertEquals("/models", server.takeRequest().path)
+    }
+
+    @Test
+    fun `fetchModels falls back to exact model ids when server endpoints fail`() = runBlocking {
+        server.enqueue(MockResponse().setResponseCode(500))
+        server.enqueue(MockResponse().setResponseCode(404))
+
+        val models = client.fetchModels()
+
+        assertEquals(
+            listOf("Qwen3.5-2B-IQ4_NL", "Qwen3.5-4B-IQ4_NL", "gemma-4-E2B-it-Q4_K_M", "gemma-4-E4B-it-Q4_0"),
+            models.map { it.id },
+        )
+        assertEquals(models.map { it.id }, FALLBACK_MODELS.map { it.id })
+        assertTrue(models.all { it.status == ModelLoadStatus.UNKNOWN })
+        assertEquals(8192, models.first { it.id == "gemma-4-E4B-it-Q4_0" }.contextLimit)
+        assertEquals("8k", models.first { it.id == "gemma-4-E4B-it-Q4_0" }.contextLabel)
+        assertEquals("16k", models.first { it.id == "Qwen3.5-2B-IQ4_NL" }.contextLabel)
+    }
+
+    @Test
+    fun `streamChat splits reasoning_content and content deltas from sse`() = runBlocking {
+        server.enqueue(
+            sseResponse(
+                """{"choices":[{"delta":{"role":"assistant","reasoning_content":"Let me "}}]}""",
+                """{"choices":[{"delta":{"reasoning_content":"think."}}]}""",
+                """{"choices":[{"delta":{"content":"Hello"}}]}""",
+                """{"choices":[{"delta":{"content":" world"}}]}""",
+                """{"choices":[{"delta":{},"finish_reason":"stop"}]}""",
+                "[DONE]",
+            ),
+        )
+
+        val events = client.streamChat(
+            ChatRequest(
+                model = "Qwen3.5-2B-IQ4_NL",
+                messages = listOf(ChatMessage.system("be brief"), ChatMessage.user("hi")),
+                maxTokens = 1024,
+            ),
+        ).toList()
+
+        assertEquals(
+            listOf(
+                ChatStreamEvent.ReasoningDelta("Let me "),
+                ChatStreamEvent.ReasoningDelta("think."),
+                ChatStreamEvent.ContentDelta("Hello"),
+                ChatStreamEvent.ContentDelta(" world"),
+                ChatStreamEvent.Completed(
+                    finishReason = "stop",
+                    contentChars = 11,
+                    reasoningChars = 13,
+                    truncated = false,
+                    suggestedMaxTokens = null,
+                ),
+            ),
+            events,
+        )
+
+        val recorded = server.takeRequest()
+        assertEquals("POST", recorded.method)
+        assertEquals("/v1/chat/completions", recorded.path)
+        assertEquals("Bearer local", recorded.getHeader("Authorization"))
+        assertTrue(recorded.getHeader("Accept")!!.contains("text/event-stream"))
+        val body = Json.parseToJsonElement(recorded.body.readUtf8()).jsonObject
+        assertEquals("Qwen3.5-2B-IQ4_NL", body.getValue("model").jsonPrimitive.content)
+        assertTrue(body.getValue("stream").jsonPrimitive.boolean)
+        assertEquals(1024, body.getValue("max_tokens").jsonPrimitive.int)
+        val messages = body.getValue("messages").jsonArray
+        assertEquals(2, messages.size)
+        assertEquals("system", messages[0].jsonObject.getValue("role").jsonPrimitive.content)
+        assertEquals("be brief", messages[0].jsonObject.getValue("content").jsonPrimitive.content)
+        assertEquals("user", messages[1].jsonObject.getValue("role").jsonPrimitive.content)
+        assertEquals("hi", messages[1].jsonObject.getValue("content").jsonPrimitive.content)
+    }
+
+    @Test
+    fun `streamChat also reads message reasoning_content fallback field`() = runBlocking {
+        server.enqueue(
+            sseResponse(
+                """{"choices":[{"message":{"reasoning_content":"Plan","content":"Done"},"finish_reason":"stop"}]}""",
+                "[DONE]",
+            ),
+        )
+
+        val events = client.streamChat(
+            ChatRequest(model = "Qwen3.5-2B-IQ4_NL", messages = listOf(ChatMessage.user("go"))),
+        ).toList()
+
+        assertEquals(
+            listOf(
+                ChatStreamEvent.ReasoningDelta("Plan"),
+                ChatStreamEvent.ContentDelta("Done"),
+                ChatStreamEvent.Completed(
+                    finishReason = "stop",
+                    contentChars = 4,
+                    reasoningChars = 4,
+                    truncated = false,
+                    suggestedMaxTokens = null,
+                ),
+            ),
+            events,
+        )
+    }
+
+    @Test
+    fun `low max_tokens reasoning-only stream emits truncation flag with retry suggestion`() = runBlocking {
+        server.enqueue(
+            sseResponse(
+                """{"choices":[{"delta":{"reasoning_content":"Step 1. Step 2. I should answer"}}]}""",
+                """{"choices":[{"delta":{},"finish_reason":"length"}]}""",
+                "[DONE]",
+            ),
+        )
+
+        val events = client.streamChat(
+            ChatRequest(
+                model = "Qwen3.5-2B-IQ4_NL",
+                messages = listOf(ChatMessage.user("solve it")),
+                maxTokens = 64,
+            ),
+        ).toList()
+
+        assertTrue(events.none { it is ChatStreamEvent.ContentDelta })
+        val completed = events.filterIsInstance<ChatStreamEvent.Completed>().single()
+        assertEquals(0, completed.contentChars)
+        assertTrue(completed.reasoningChars > 0)
+        assertTrue(completed.truncated)
+        assertEquals(1024, completed.suggestedMaxTokens)
+        assertEquals("length", completed.finishReason)
+
+        val body = Json.parseToJsonElement(server.takeRequest().body.readUtf8()).jsonObject
+        assertEquals(64, body.getValue("max_tokens").jsonPrimitive.int)
+        assertTrue(isBelowRecommendedTokenFloor(64))
+        assertFalse(isBelowRecommendedTokenFloor(512))
+        assertFalse(isBelowRecommendedTokenFloor(1024))
+    }
+
+    @Test
+    fun `streamChat surfaces http error responses as failure`() = runBlocking {
+        server.enqueue(MockResponse().setResponseCode(500).setBody("model failed to load"))
+
+        try {
+            client.streamChat(
+                ChatRequest(model = "Qwen3.5-4B-IQ4_NL", messages = listOf(ChatMessage.user("hi"))),
+            ).toList()
+            fail("expected IOException for HTTP 500")
+        } catch (e: IOException) {
+            assertNotNull(e.message)
+            assertTrue("message should mention HTTP 500: ${e.message}", e.message!!.contains("500"))
+        }
+    }
+
+    @Test
+    fun `context limits use 8k for gemma-4-E4B and 16k for all other models`() = runBlocking {
+        assertEquals(8192, ContextTrimmer.contextLimitFor("gemma-4-E4B-it-Q4_0"))
+        assertEquals(16384, ContextTrimmer.contextLimitFor("gemma-4-E2B-it-Q4_K_M"))
+        assertEquals(16384, ContextTrimmer.contextLimitFor("Qwen3.5-2B-IQ4_NL"))
+        assertEquals(16384, ContextTrimmer.contextLimitFor("Qwen3.5-4B-IQ4_NL"))
+        assertEquals(16384, ContextTrimmer.contextLimitFor("some-other-model"))
+        assertTrue(ContextTrimmer.safeContextBudgetFor("gemma-4-E4B-it-Q4_0") < 8192)
+        assertTrue(ContextTrimmer.safeContextBudgetFor("Qwen3.5-2B-IQ4_NL") < 16384)
+
+        val shortChat = listOf(
+            ChatMessage.system("sys"),
+            ChatMessage.user("hello"),
+            ChatMessage.assistant("hi"),
+        )
+        assertEquals(shortChat, ContextTrimmer.trim(shortChat, "gemma-4-E4B-it-Q4_0"))
+        assertEquals(shortChat, ContextTrimmer.trim(shortChat, "Qwen3.5-2B-IQ4_NL"))
+    }
+
+    @Test
+    fun `context trimmer preserves system prompt and drops oldest pairs for 8k and 16k budgets`() = runBlocking {
+        val system = ChatMessage.system("sys")
+        val history = (0 until 12).flatMap { i ->
+            listOf(
+                ChatMessage.user("u$i:" + "a".repeat(4000)),
+                ChatMessage.assistant("a$i:" + "b".repeat(4000)),
+            )
+        }
+        val full = listOf(system) + history
+
+        val trimmed8k = ContextTrimmer.trim(full, "gemma-4-E4B-it-Q4_0")
+        val trimmed16k = ContextTrimmer.trim(full, "Qwen3.5-2B-IQ4_NL")
+
+        assertEquals(system, trimmed8k.first())
+        assertEquals(system, trimmed16k.first())
+        assertTrue("8k result must be trimmed", trimmed8k.size < full.size)
+        assertTrue("16k result must be trimmed", trimmed16k.size < full.size)
+        assertEquals("8k keeps system + last 3 pairs", 1 + 6, trimmed8k.size)
+        assertEquals("16k keeps system + last 7 pairs", 1 + 14, trimmed16k.size)
+        assertTrue(trimmed8k[1].content.startsWith("u9:"))
+        assertEquals("a11:" + "b".repeat(4000), trimmed8k.last().content)
+        assertTrue(trimmed16k[1].content.startsWith("u5:"))
+        assertEquals("a11:" + "b".repeat(4000), trimmed16k.last().content)
+        assertTrue(
+            ContextTrimmer.estimateTokens(trimmed8k) <= ContextTrimmer.safeContextBudgetFor("gemma-4-E4B-it-Q4_0"),
+        )
+        assertTrue(
+            ContextTrimmer.estimateTokens(trimmed16k) <= ContextTrimmer.safeContextBudgetFor("Qwen3.5-2B-IQ4_NL"),
+        )
+        assertEquals(full, listOf(system) + history)
+    }
+
+    @Test
+    fun `context trimmer truncates an oversized single message to stay under budget`() = runBlocking {
+        val system = ChatMessage.system("sys")
+        val huge = ChatMessage.user("x".repeat(40_000))
+        val budget = ContextTrimmer.safeContextBudgetFor("gemma-4-E4B-it-Q4_0")
+
+        val trimmed = ContextTrimmer.trim(listOf(system, huge), "gemma-4-E4B-it-Q4_0")
+
+        assertEquals(2, trimmed.size)
+        assertEquals(system, trimmed.first())
+        assertTrue(trimmed.last().content.startsWith("x"))
+        assertTrue(trimmed.last().content.length < 40_000)
+        assertTrue(ContextTrimmer.estimateTokens(trimmed) <= budget)
+    }
+
+    private fun jsonResponse(body: String): MockResponse =
+        MockResponse()
+            .setHeader("Content-Type", "application/json")
+            .setBody(body)
+
+    private fun sseResponse(vararg dataEvents: String): MockResponse =
+        MockResponse()
+            .setHeader("Content-Type", "text/event-stream")
+            .setBody(dataEvents.joinToString("") { "data: $it\n\n" })
+}
