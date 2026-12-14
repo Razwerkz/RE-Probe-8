@@ -1,0 +1,394 @@
+package com.redline.reprobe8.bluetooth
+
+import android.content.pm.PackageManager
+import android.os.SystemClock
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.core.content.ContextCompat
+import com.redline.reprobe8.plugin.theme.ReProbeColors
+import kotlinx.coroutines.launch
+
+private val BLE_PERMISSIONS = listOf(
+    PERMISSION_BLUETOOTH_SCAN,
+    PERMISSION_BLUETOOTH_CONNECT,
+    PERMISSION_ACCESS_FINE_LOCATION,
+)
+
+@Composable
+fun BluetoothScreen(modifier: Modifier = Modifier) {
+    val context = LocalContext.current.applicationContext
+    val engine = remember(context) { BleProbeEngine(context) }
+    val scope = rememberCoroutineScope()
+    val throttle = remember { BleScanThrottle() }
+
+    fun hasAllPermissions(): Boolean = BLE_PERMISSIONS.all { permission ->
+        ContextCompat.checkSelfPermission(context, permission) == PackageManager.PERMISSION_GRANTED
+    }
+
+    var permissionGranted by remember { mutableStateOf(hasAllPermissions()) }
+    var pendingAction by remember { mutableStateOf<(() -> Unit)?>(null) }
+    val launcher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestMultiplePermissions(),
+    ) { grantResult ->
+        val granted = BLE_PERMISSIONS.all { permission ->
+            grantResult[permission] == true ||
+                ContextCompat.checkSelfPermission(context, permission) == PackageManager.PERMISSION_GRANTED
+        }
+        permissionGranted = granted
+        val action = pendingAction
+        pendingAction = null
+        if (granted) action?.invoke()
+    }
+
+    fun withPermissions(action: () -> Unit) {
+        val granted = hasAllPermissions()
+        permissionGranted = granted
+        if (granted) {
+            action()
+        } else {
+            pendingAction = action
+            launcher.launch(BLE_PERMISSIONS.toTypedArray())
+        }
+    }
+
+    var throttleRevision by remember { mutableIntStateOf(0) }
+    var throttleMessage by remember { mutableStateOf<String?>(null) }
+    var isScanning by remember { mutableStateOf(false) }
+    var isExploring by remember { mutableStateOf(false) }
+    var scanOutcome by remember { mutableStateOf<BleScanOutcome?>(null) }
+    var gattOutcome by remember { mutableStateOf<BleGattOutcome?>(null) }
+
+    Column(
+        modifier = modifier
+            .fillMaxSize()
+            .background(ReProbeColors.Charcoal)
+            .verticalScroll(rememberScrollState())
+            .padding(16.dp),
+    ) {
+        Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = "BLUETOOTH / BLE PROBES",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = ReProbeColors.Crimson,
+                )
+                Spacer(Modifier.height(3.dp))
+                Text(
+                    text = "BLE scanner + GATT explorer",
+                    style = MaterialTheme.typography.titleMedium,
+                    color = ReProbeColors.TextPrimary,
+                )
+            }
+            StatusPill(
+                text = if (permissionGranted) "PERMISSIONS GRANTED" else "PERMISSIONS NEEDED",
+                color = if (permissionGranted) ReProbeColors.Online else ReProbeColors.Warning,
+            )
+        }
+
+        Spacer(Modifier.height(10.dp))
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            StatusPill("4 SCANS / 30s THROTTLE", ReProbeColors.Crimson)
+            StatusPill("READ-ONLY GATT", ReProbeColors.Online)
+        }
+        Spacer(Modifier.height(8.dp))
+        Text(
+            text = "Scanning is manual and bounded to 5 seconds. GATT exploration lists services, characteristics and descriptors only; no writes, reads or notifications are issued.",
+            style = MaterialTheme.typography.bodySmall,
+            color = ReProbeColors.TextSecondary,
+        )
+
+        if (!permissionGranted) {
+            Spacer(Modifier.height(8.dp))
+            Button(onClick = {
+                pendingAction = null
+                launcher.launch(BLE_PERMISSIONS.toTypedArray())
+            }) {
+                Text(
+                    text = "GRANT BLUETOOTH PERMISSIONS",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = Color.White,
+                )
+            }
+        }
+
+        Spacer(Modifier.height(16.dp))
+        Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            Button(
+                enabled = !isScanning && !isExploring,
+                onClick = {
+                    withPermissions {
+                        val now = SystemClock.elapsedRealtime()
+                        if (!throttle.tryAcquire(now)) {
+                            val waitSeconds = (throttle.retryAfterMs(now) + 999L) / 1000L
+                            throttleMessage = "THROTTLE GUARD // 4 scans per 30s — wait ${waitSeconds}s before the next scan."
+                            throttleRevision += 1
+                        } else {
+                            throttleMessage = null
+                            throttleRevision += 1
+                            isScanning = true
+                            scanOutcome = null
+                            scope.launch {
+                                scanOutcome = engine.scanBle(5_000L)
+                                isScanning = false
+                                throttleRevision += 1
+                            }
+                        }
+                    }
+                },
+            ) {
+                Text(
+                    text = if (isScanning) "SCANNING…" else "SCAN BLE (5s)",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = Color.White,
+                )
+            }
+            Spacer(Modifier.width(10.dp))
+            val remaining = throttle.remainingStarts(SystemClock.elapsedRealtime())
+            Text(
+                text = "STARTS LEFT IN WINDOW: $remaining",
+                style = MaterialTheme.typography.labelSmall,
+                color = if (remaining == 0) ReProbeColors.Warning else ReProbeColors.TextSecondary,
+            )
+        }
+
+        throttleMessage?.let { message ->
+            Spacer(Modifier.height(6.dp))
+            Text(
+                text = message,
+                style = MaterialTheme.typography.labelSmall,
+                color = ReProbeColors.Warning,
+            )
+        }
+
+        if (isExploring) {
+            Spacer(Modifier.height(6.dp))
+            Text(
+                text = "GATT DISCOVERY IN PROGRESS…",
+                style = MaterialTheme.typography.labelSmall,
+                color = ReProbeColors.Warning,
+            )
+        }
+
+        Spacer(Modifier.height(14.dp))
+        when (val outcome = scanOutcome) {
+            null -> if (isScanning) {
+                Text(
+                    text = "SCANNING BLE FOR 5s…",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = ReProbeColors.Warning,
+                )
+            }
+
+            is BleScanOutcome.Failure -> Surface(
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(8.dp),
+                color = ReProbeColors.Steel,
+                border = BorderStroke(1.dp, ReProbeColors.Danger.copy(alpha = 0.6f)),
+            ) {
+                Column(modifier = Modifier.padding(12.dp)) {
+                    Text(
+                        text = "BLE SCAN FAILED",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = ReProbeColors.Danger,
+                    )
+                    Spacer(Modifier.height(4.dp))
+                    Text(
+                        text = outcome.message,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = ReProbeColors.TextSecondary,
+                    )
+                }
+            }
+
+            is BleScanOutcome.Success -> {
+                val result = outcome.result
+                Text(
+                    text = "FOUND ${result.devices.size} DEVICE${if (result.devices.size == 1) "" else "S"} IN ${result.elapsedMs} ms",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = ReProbeColors.TextSecondary,
+                )
+                Spacer(Modifier.height(6.dp))
+                if (result.devices.isEmpty()) {
+                    Text(
+                        text = "No BLE advertisers observed within the 5s window.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = ReProbeColors.TextSecondary,
+                    )
+                } else {
+                    result.devices.forEach { device ->
+                        BleDeviceCard(
+                            device = device,
+                            enabled = !isScanning && !isExploring,
+                            onExploreGatt = {
+                                withPermissions {
+                                    isExploring = true
+                                    gattOutcome = null
+                                    scope.launch {
+                                        gattOutcome = engine.exploreGatt(device.address)
+                                        isExploring = false
+                                    }
+                                }
+                            },
+                        )
+                        Spacer(Modifier.height(8.dp))
+                    }
+                }
+            }
+        }
+
+        Spacer(Modifier.height(14.dp))
+        Text(
+            text = "Permissions used: BLUETOOTH_SCAN, BLUETOOTH_CONNECT, ACCESS_FINE_LOCATION. Scan results are not stored or uploaded.",
+            style = MaterialTheme.typography.labelSmall,
+            color = ReProbeColors.TextSecondary,
+        )
+    }
+
+    gattOutcome?.let { outcome ->
+        GattResultDialog(outcome = outcome, onDismiss = { gattOutcome = null })
+    }
+}
+
+@Composable
+private fun BleDeviceCard(
+    device: BleScanDevice,
+    enabled: Boolean,
+    onExploreGatt: () -> Unit,
+) {
+    Surface(
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(8.dp),
+        color = ReProbeColors.Steel,
+        border = BorderStroke(1.dp, ReProbeColors.Border),
+    ) {
+        Column(modifier = Modifier.padding(11.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = device.name?.takeIf { it.isNotBlank() } ?: "(unnamed BLE device)",
+                        style = MaterialTheme.typography.titleMedium,
+                        color = ReProbeColors.TextPrimary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    Text(
+                        text = device.address,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = ReProbeColors.TextSecondary,
+                    )
+                }
+                Spacer(Modifier.width(8.dp))
+                StatusPill("RSSI ${device.rssi} dBm", ReProbeColors.TextSecondary)
+            }
+            Spacer(Modifier.height(4.dp))
+            Text(
+                text = "Advertised service UUIDs: ${device.serviceUuids.size}",
+                style = MaterialTheme.typography.labelSmall,
+                color = ReProbeColors.TextSecondary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Spacer(Modifier.height(4.dp))
+            TextButton(onClick = onExploreGatt, enabled = enabled) {
+                Text(
+                    text = "EXPLORE GATT",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = ReProbeColors.Crimson,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun GattResultDialog(outcome: BleGattOutcome, onDismiss: () -> Unit) {
+    val title = when (outcome) {
+        is BleGattOutcome.Success -> outcome.title
+        is BleGattOutcome.Failure -> "GATT EXPLORER FAILED"
+    }
+    val lines = when (outcome) {
+        is BleGattOutcome.Success -> outcome.lines
+        is BleGattOutcome.Failure -> listOf(outcome.message)
+    }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(text = title, style = MaterialTheme.typography.labelLarge) },
+        text = {
+            Column(
+                modifier = Modifier
+                    .heightIn(max = 460.dp)
+                    .verticalScroll(rememberScrollState()),
+            ) {
+                lines.forEach { line ->
+                    Text(
+                        text = line,
+                        style = MaterialTheme.typography.labelSmall.copy(
+                            fontFamily = FontFamily.Monospace,
+                            lineHeight = 16.sp,
+                        ),
+                        color = ReProbeColors.TextSecondary,
+                    )
+                    Spacer(Modifier.height(3.dp))
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = onDismiss) {
+                Text("CLOSE", style = MaterialTheme.typography.labelSmall)
+            }
+        },
+    )
+}
+
+@Composable
+private fun StatusPill(text: String, color: Color) {
+    Surface(
+        shape = RoundedCornerShape(4.dp),
+        color = color.copy(alpha = 0.10f),
+        border = BorderStroke(1.dp, color.copy(alpha = 0.55f)),
+    ) {
+        Text(
+            text = text,
+            style = MaterialTheme.typography.labelSmall,
+            color = color,
+            fontSize = 9.sp,
+            modifier = Modifier.padding(horizontal = 7.dp, vertical = 4.dp),
+        )
+    }
+}
