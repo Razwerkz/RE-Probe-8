@@ -25,6 +25,7 @@ rootProject.name = "RE Probe 8"
 include(":app")
 include(":core:plugin-api")
 include(":core:diagnostics")
+include(":core:agent")
 include(":core:llm")
 include(":feature:inference")
 include(":feature:self-diag")
