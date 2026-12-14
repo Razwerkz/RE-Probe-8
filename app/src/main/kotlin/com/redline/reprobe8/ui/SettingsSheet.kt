@@ -43,6 +43,7 @@ import com.redline.reprobe8.plugin.theme.ReProbeColors
 fun SettingsSheet(
     currentBaseUrl: String,
     tetherRunning: Boolean,
+    tetherError: String? = null,
     onDismiss: () -> Unit,
     onSave: (String) -> Unit,
     onToggleTethering: () -> Unit,
@@ -172,6 +173,14 @@ fun SettingsSheet(
                         color = Color.White,
                     )
                 }
+            }
+            if (tetherError != null) {
+                Spacer(Modifier.height(4.dp))
+                Text(
+                    text = tetherError,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = ReProbeColors.Danger,
+                )
             }
             Spacer(Modifier.height(8.dp))
             Surface(

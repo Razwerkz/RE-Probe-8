@@ -1,0 +1,39 @@
+package com.redline.reprobe8.data
+
+import com.redline.reprobe8.tether.TetherServer
+
+class TetherController(private val server: TetherServer) {
+    data class State(
+        val running: Boolean,
+        val error: String?,
+    )
+
+    var state: State = State(running = server.isRunning, error = null)
+        private set
+
+    fun refresh(): State {
+        state = State(
+            running = server.isRunning,
+            error = if (server.isRunning) null else state.error,
+        )
+        return state
+    }
+
+    fun toggle(): State {
+        if (server.isRunning) {
+            server.stop()
+            state = State(running = false, error = null)
+        } else {
+            val started = server.start()
+            state = if (started && server.isRunning) {
+                State(running = true, error = null)
+            } else {
+                State(
+                    running = false,
+                    error = "Could not start PC tethering: port ${server.boundPort} is unavailable or already in use.",
+                )
+            }
+        }
+        return state
+    }
+}

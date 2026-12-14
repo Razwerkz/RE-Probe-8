@@ -1,7 +1,9 @@
 package com.redline.reprobe8.camera
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class CameraModelsTest {
@@ -79,6 +81,33 @@ class CameraModelsTest {
         assertEquals(1.0f, trace.normalizedPoints().last(), 0.0001f)
         trace.add(-5.0)
         assertEquals(0.0f, trace.normalizedPoints().last(), 0.0001f)
+    }
+
+    @Test
+    fun `frame throttle enforces minimum interval`() {
+        val gate = FrameThrottle(minIntervalMs = 100L)
+        assertTrue(gate.shouldProcess(1_000L))
+        assertFalse(gate.shouldProcess(1_050L))
+        assertFalse(gate.shouldProcess(1_099L))
+        assertTrue(gate.shouldProcess(1_100L))
+    }
+
+    @Test
+    fun `luminance analyzer ignores bytes beyond dataSize`() {
+        val buffer = ByteArray(16) { 200.toByte() }
+        buffer[0] = 10
+        buffer[1] = 30
+        val stats = LuminanceAnalyzer.analyzeYPlane(
+            data = buffer,
+            width = 2,
+            height = 1,
+            rowStride = 2,
+            pixelStride = 1,
+            sampleStep = 1,
+            dataSize = 2,
+        )
+        assertEquals(20.0, stats.average, 0.001)
+        assertEquals(30.0, stats.peak, 0.001)
     }
 
     @Test

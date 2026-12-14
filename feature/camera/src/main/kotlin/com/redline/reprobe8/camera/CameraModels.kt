@@ -29,8 +29,10 @@ object LuminanceAnalyzer {
         rowStride: Int,
         pixelStride: Int = 1,
         sampleStep: Int = 4,
+        dataSize: Int = data.size,
     ): LuminanceStats {
-        if (data.isEmpty() || width <= 0 || height <= 0 || rowStride <= 0 || pixelStride <= 0) {
+        val limit = dataSize.coerceAtMost(data.size)
+        if (limit <= 0 || width <= 0 || height <= 0 || rowStride <= 0 || pixelStride <= 0) {
             return LuminanceStats(0.0, 0.0)
         }
         val step = sampleStep.coerceAtLeast(1)
@@ -43,7 +45,7 @@ object LuminanceAnalyzer {
             var x = 0
             while (x < width) {
                 val index = rowBase + x.toLong() * pixelStride
-                if (index in data.indices) {
+                if (index >= 0L && index < limit.toLong()) {
                     val value = data[index.toInt()].toInt() and 0xFF
                     sum += value
                     count += 1
@@ -71,6 +73,18 @@ class PwmTrace(private val capacity: Int = 120) {
 
     fun normalizedPoints(): List<Float> = samples.map { sample ->
         (sample / 255.0).coerceIn(0.0, 1.0).toFloat()
+    }
+}
+
+class FrameThrottle(private val minIntervalMs: Long) {
+    private var lastProcessedAt: Long? = null
+
+    @Synchronized
+    fun shouldProcess(nowMs: Long): Boolean {
+        val last = lastProcessedAt
+        if (last != null && nowMs - last < minIntervalMs) return false
+        lastProcessedAt = nowMs
+        return true
     }
 }
 

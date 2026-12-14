@@ -20,6 +20,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.LocalContext
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.redline.reprobe8.data.SettingsRepository
+import com.redline.reprobe8.data.TetherController
 import com.redline.reprobe8.bluetooth.BluetoothPlugin
 import com.redline.reprobe8.camera.CameraPlugin
 import com.redline.reprobe8.hacking.HackingPlugin
@@ -91,7 +92,6 @@ fun ReProbeApp(isUnfolded: Boolean) {
     val pluginsByMode = remember(plugins) { plugins.associateBy { it.mode } }
     var selectedModeName by rememberSaveable { mutableStateOf<String?>(null) }
     var showSettings by rememberSaveable { mutableStateOf(false) }
-    var tetherRunning by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
     val tetherServer = remember(context) {
         TetherServer(
@@ -103,6 +103,8 @@ fun ReProbeApp(isUnfolded: Boolean) {
             },
         )
     }
+    val tetherController = remember(tetherServer) { TetherController(tetherServer) }
+    var tetherState by remember { mutableStateOf(TetherController.State(running = false, error = null)) }
     DisposableEffect(tetherServer) {
         onDispose { tetherServer.stop() }
     }
@@ -120,7 +122,10 @@ fun ReProbeApp(isUnfolded: Boolean) {
             safetyMode = SafetyMode.PASSIVE_ONLY,
             llmBaseUrl = llmBaseUrl,
             isUnfolded = isUnfolded,
-            onOpenSettings = { showSettings = true },
+            onOpenSettings = {
+                tetherState = tetherController.refresh()
+                showSettings = true
+            },
             onPluginClick = { mode -> selectedModeName = mode.name },
         )
 
@@ -135,19 +140,15 @@ fun ReProbeApp(isUnfolded: Boolean) {
     if (showSettings) {
         SettingsSheet(
             currentBaseUrl = llmBaseUrl,
-            tetherRunning = tetherRunning,
+            tetherRunning = tetherState.running,
+            tetherError = tetherState.error,
             onDismiss = { showSettings = false },
             onSave = { url ->
                 scope.launch { settingsRepository.setLlmBaseUrl(url) }
                 showSettings = false
             },
             onToggleTethering = {
-                tetherRunning = if (tetherRunning) {
-                    tetherServer.stop()
-                    false
-                } else {
-                    tetherServer.start()
-                }
+                tetherState = tetherController.toggle()
             },
         )
     }

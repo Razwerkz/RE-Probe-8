@@ -70,6 +70,7 @@ import com.google.mlkit.vision.text.latin.TextRecognizerOptions
 import com.redline.reprobe8.plugin.theme.ReProbeColors
 import java.util.Locale
 import java.util.concurrent.Executor
+import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicInteger
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
@@ -80,6 +81,7 @@ fun CameraScreen(modifier: Modifier = Modifier) {
     val context = LocalContext.current.applicationContext
     val lifecycleOwner = LocalLifecycleOwner.current
     val mainExecutor = remember(context) { ContextCompat.getMainExecutor(context) }
+    val analysisExecutor = remember { Executors.newSingleThreadExecutor() }
     val previewView = remember(context) {
         PreviewView(context).apply {
             scaleType = PreviewView.ScaleType.FILL_CENTER
@@ -175,18 +177,20 @@ fun CameraScreen(modifier: Modifier = Modifier) {
                 .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
                 .build()
             analysis.setAnalyzer(
-                mainExecutor,
+                analysisExecutor,
                 createFrameAnalyzer(
                     mode = mode,
                     textRecognizer = textRecognizer,
                     barcodeScanner = barcodeScanner,
                     mainExecutor = mainExecutor,
-                    onOcrText = { ocrText = it },
-                    onBarcodes = { barcodeValues = it },
-                    onLuminance = { luminance = it },
+                    onOcrText = { text -> mainExecutor.execute { ocrText = text } },
+                    onBarcodes = { values -> mainExecutor.execute { barcodeValues = values } },
+                    onLuminance = { stats -> mainExecutor.execute { luminance = stats } },
                     onPwmSample = { sample ->
-                        pwmTrace.add(sample)
-                        pwmPoints = pwmTrace.normalizedPoints()
+                        mainExecutor.execute {
+                            pwmTrace.add(sample)
+                            pwmPoints = pwmTrace.normalizedPoints()
+                        }
                     },
                 ),
             )
@@ -436,7 +440,9 @@ private fun createFrameAnalyzer(
     onLuminance: (LuminanceStats) -> Unit,
     onPwmSample: (Double) -> Unit,
 ): ImageAnalysis.Analyzer {
-    var lastOcrAt = 0L
+    val ocrThrottle = FrameThrottle(300L)
+    val luminanceThrottle = FrameThrottle(50L)
+    var yBuffer = ByteArray(0)
     return ImageAnalysis.Analyzer { image: ImageProxy ->
         when (mode) {
             CameraMode.OCR_BARCODE -> {
@@ -445,10 +451,9 @@ private fun createFrameAnalyzer(
                     image.close()
                 } else {
                     val now = SystemClock.elapsedRealtime()
-                    if (now - lastOcrAt < 300L) {
+                    if (!ocrThrottle.shouldProcess(now)) {
                         image.close()
                     } else {
-                        lastOcrAt = now
                         val input = runCatching {
                             InputImage.fromMediaImage(mediaImage, image.imageInfo.rotationDegrees)
                         }.getOrNull()
@@ -473,23 +478,30 @@ private fun createFrameAnalyzer(
             }
 
             CameraMode.NIR_UVC, CameraMode.PWM_VIEWER -> {
-                val plane = image.planes.firstOrNull()
-                if (plane != null) {
-                    val buffer = plane.buffer.duplicate()
-                    buffer.rewind()
-                    val data = ByteArray(buffer.remaining())
-                    buffer.get(data)
-                    val stats = LuminanceAnalyzer.analyzeYPlane(
-                        data = data,
-                        width = image.width,
-                        height = image.height,
-                        rowStride = plane.rowStride,
-                        pixelStride = plane.pixelStride,
-                    )
-                    onLuminance(stats)
-                    if (mode == CameraMode.PWM_VIEWER) onPwmSample(stats.average)
+                val now = SystemClock.elapsedRealtime()
+                if (!luminanceThrottle.shouldProcess(now)) {
+                    image.close()
+                } else {
+                    val plane = image.planes.firstOrNull()
+                    if (plane != null) {
+                        val buffer = plane.buffer.duplicate()
+                        buffer.rewind()
+                        val size = buffer.remaining()
+                        if (yBuffer.size < size) yBuffer = ByteArray(size)
+                        if (size > 0) buffer.get(yBuffer, 0, size)
+                        val stats = LuminanceAnalyzer.analyzeYPlane(
+                            data = yBuffer,
+                            width = image.width,
+                            height = image.height,
+                            rowStride = plane.rowStride,
+                            pixelStride = plane.pixelStride,
+                            dataSize = size,
+                        )
+                        onLuminance(stats)
+                        if (mode == CameraMode.PWM_VIEWER) onPwmSample(stats.average)
+                    }
+                    image.close()
                 }
-                image.close()
             }
 
             else -> image.close()
