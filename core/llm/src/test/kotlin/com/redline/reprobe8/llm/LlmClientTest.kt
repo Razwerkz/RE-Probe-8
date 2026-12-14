@@ -9,6 +9,8 @@ import kotlinx.coroutines.flow.toList
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
 import kotlinx.serialization.json.boolean
 import kotlinx.serialization.json.int
 import kotlinx.serialization.json.jsonArray
@@ -318,6 +320,102 @@ class LlmClientTest {
             hangingClient.close()
             serverSocket.close()
         }
+    }
+
+    @Test
+    fun `streamChat serializes tools and accumulates streamed tool call deltas`() = runBlocking {
+        server.enqueue(
+            sseResponse(
+                """{"choices":[{"delta":{"role":"assistant","tool_calls":[{"index":0,"id":"call_1","type":"function","function":{"name":"network_tcp_probe","arguments":"{\"host\":\"127.0.0.1\","}}]}}]}""",
+                """{"choices":[{"delta":{"tool_calls":[{"index":0,"function":{"arguments":"\"port\":8080}"}}]}}]}""",
+                """{"choices":[{"delta":{},"finish_reason":"tool_calls"}]}""",
+                "[DONE]",
+            ),
+        )
+
+        val tools = listOf(
+            LlmToolSpec(
+                function = LlmFunctionSpec(
+                    name = "network_tcp_probe",
+                    description = "Probe a scoped TCP port",
+                    parameters = buildJsonObject {
+                        put("type", "object")
+                    },
+                ),
+            ),
+        )
+        val events = client.streamChat(
+            ChatRequest(
+                model = "Qwen3.5-4B-IQ4_NL",
+                messages = listOf(
+                    ChatMessage.system("sys"),
+                    ChatMessage.user("probe it"),
+                    ChatMessage.assistantToolCalls(
+                        listOf(
+                            LlmToolCall(
+                                id = "old_call",
+                                function = LlmFunctionCall(name = "usb_descriptors", arguments = "{}"),
+                            ),
+                        ),
+                    ),
+                    ChatMessage.tool("old_call", "no devices"),
+                ),
+                tools = tools,
+            ),
+        ).toList()
+
+        val deltas = events.filterIsInstance<ChatStreamEvent.ToolCallDelta>()
+        assertEquals(listOf(0, 0), deltas.map { it.index })
+        assertEquals("call_1", deltas.first().id)
+        assertEquals("network_tcp_probe", deltas.first().name)
+        val completed = events.filterIsInstance<ChatStreamEvent.Completed>().single()
+        assertEquals(
+            listOf(
+                LlmToolCall(
+                    id = "call_1",
+                    function = LlmFunctionCall(
+                        name = "network_tcp_probe",
+                        arguments = """{"host":"127.0.0.1","port":8080}""",
+                    ),
+                ),
+            ),
+            completed.toolCalls,
+        )
+
+        val body = Json.parseToJsonElement(server.takeRequest().body.readUtf8()).jsonObject
+        val wireTools = body.getValue("tools").jsonArray
+        assertEquals(1, wireTools.size)
+        assertEquals(
+            "network_tcp_probe",
+            wireTools[0].jsonObject.getValue("function").jsonObject.getValue("name").jsonPrimitive.content,
+        )
+        val messages = body.getValue("messages").jsonArray
+        val assistantToolCall = messages[2].jsonObject
+        assertEquals("old_call", assistantToolCall.getValue("tool_calls").jsonArray[0].jsonObject.getValue("id").jsonPrimitive.content)
+        val toolMessage = messages[3].jsonObject
+        assertEquals("tool", toolMessage.getValue("role").jsonPrimitive.content)
+        assertEquals("old_call", toolMessage.getValue("tool_call_id").jsonPrimitive.content)
+    }
+
+    @Test
+    fun `requests without tools omit tools and tool fields`() = runBlocking {
+        server.enqueue(
+            sseResponse(
+                """{"choices":[{"delta":{"content":"ok"},"finish_reason":"stop"}]}""",
+                "[DONE]",
+            ),
+        )
+        client.streamChat(
+            ChatRequest(
+                model = "Qwen3.5-2B-IQ4_NL",
+                messages = listOf(ChatMessage.user("hi")),
+            ),
+        ).toList()
+        val body = Json.parseToJsonElement(server.takeRequest().body.readUtf8()).jsonObject
+        assertFalse(body.containsKey("tools"))
+        val message = body.getValue("messages").jsonArray[0].jsonObject
+        assertFalse(message.containsKey("tool_calls"))
+        assertFalse(message.containsKey("tool_call_id"))
     }
 
     @Test

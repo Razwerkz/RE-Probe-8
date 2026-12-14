@@ -110,10 +110,18 @@ class LlmClient(
         val payload = requestJson.encodeToString(
             ChatCompletionRequest(
                 model = request.model,
-                messages = request.messages,
+                messages = request.messages.map { message ->
+                    WireMessage(
+                        role = message.role,
+                        content = message.content,
+                        toolCalls = message.toolCalls.takeIf { it.isNotEmpty() },
+                        toolCallId = message.toolCallId,
+                    )
+                },
                 maxTokens = request.maxTokens,
                 stream = true,
                 temperature = request.temperature,
+                tools = request.tools.takeIf { it.isNotEmpty() },
             ),
         )
         val httpRequest = Request.Builder()
@@ -127,6 +135,7 @@ class LlmClient(
         val content = StringBuilder()
         var finishReason: String? = null
         var completed = false
+        val toolCallBuilders = sortedMapOf<Int, ToolCallBuilder>()
 
         fun complete() {
             if (completed) return
@@ -134,6 +143,15 @@ class LlmClient(
             val contentStr = content.toString()
             val reasoningStr = reasoning.toString()
             val truncated = contentStr.isEmpty() && reasoningStr.isNotEmpty()
+            val calls = toolCallBuilders.map { (index, builder) ->
+                LlmToolCall(
+                    id = builder.id.ifBlank { "call_$index" },
+                    function = LlmFunctionCall(
+                        name = builder.name,
+                        arguments = builder.arguments.toString(),
+                    ),
+                )
+            }
             trySend(
                 ChatStreamEvent.Completed(
                     finishReason = finishReason,
@@ -141,6 +159,7 @@ class LlmClient(
                     reasoningChars = reasoningStr.length,
                     truncated = truncated,
                     suggestedMaxTokens = if (truncated) DEFAULT_MAX_TOKENS else null,
+                    toolCalls = calls,
                 ),
             )
             close()
@@ -163,6 +182,27 @@ class LlmClient(
                     return
                 }
                 val choice = chunk.choices.firstOrNull() ?: return
+                val toolCallDeltas = choice.delta?.toolCalls ?: choice.message?.toolCalls
+                toolCallDeltas?.forEach { toolCall ->
+                    val index = toolCall.index
+                    val builder = toolCallBuilders.getOrPut(index) { ToolCallBuilder() }
+                    if (!toolCall.id.isNullOrBlank()) builder.id = toolCall.id
+                    val function = toolCall.function
+                    val functionName = function?.name
+                    val functionArguments = function?.arguments
+                    if (!functionName.isNullOrBlank()) builder.name += functionName
+                    if (!functionArguments.isNullOrBlank()) {
+                        builder.arguments.append(functionArguments)
+                    }
+                    trySend(
+                        ChatStreamEvent.ToolCallDelta(
+                            index = index,
+                            id = toolCall.id,
+                            name = functionName,
+                            argumentsDelta = functionArguments,
+                        ),
+                    )
+                }
                 val reasoningDelta = choice.delta?.reasoningContent ?: choice.message?.reasoningContent
                 if (!reasoningDelta.isNullOrEmpty()) {
                     reasoning.append(reasoningDelta)
@@ -270,13 +310,28 @@ class LlmClient(
         else -> ModelLoadStatus.UNKNOWN
     }
 
+    private class ToolCallBuilder {
+        var id: String = ""
+        var name: String = ""
+        val arguments: StringBuilder = StringBuilder()
+    }
+
+    @Serializable
+    private data class WireMessage(
+        val role: String,
+        val content: String,
+        @SerialName("tool_calls") val toolCalls: List<LlmToolCall>? = null,
+        @SerialName("tool_call_id") val toolCallId: String? = null,
+    )
+
     @Serializable
     private data class ChatCompletionRequest(
         val model: String,
-        val messages: List<ChatMessage>,
+        val messages: List<WireMessage>,
         @SerialName("max_tokens") val maxTokens: Int,
         val stream: Boolean = true,
         val temperature: Double? = null,
+        val tools: List<LlmToolSpec>? = null,
     )
 
     @Serializable
@@ -296,6 +351,21 @@ class LlmClient(
         val role: String? = null,
         val content: String? = null,
         @SerialName("reasoning_content") val reasoningContent: String? = null,
+        @SerialName("tool_calls") val toolCalls: List<ChunkToolCall>? = null,
+    )
+
+    @Serializable
+    private data class ChunkToolCall(
+        val index: Int = 0,
+        val id: String? = null,
+        val type: String? = null,
+        val function: ChunkFunction? = null,
+    )
+
+    @Serializable
+    private data class ChunkFunction(
+        val name: String? = null,
+        val arguments: String? = null,
     )
 
     companion object {
