@@ -413,7 +413,7 @@ fun HackingScreen(client: LlmClientApi, modifier: Modifier = Modifier) {
         Spacer(Modifier.height(18.dp))
         SectionTitle("TOOLS", "${registry.all().size} LIVE IN CONTRACT")
         Text(
-            text = "Live tools execute only inside an approved engagement. ACTIVE tools need a single-use per-call approval; out-of-scope targets are denied. Raw USB endpoint workbench and RE binary teardown stay manual-only and are never exposed to the agent.",
+            text = "Live tools execute only inside an approved engagement. ACTIVE tools need a single-use per-call approval; out-of-scope targets are denied. Raw USB endpoint workbench and Reverse-Engineering binary teardown stay manual-only and are never exposed to the agent.",
             style = MaterialTheme.typography.bodySmall,
             color = ReProbeColors.TextSecondary,
         )

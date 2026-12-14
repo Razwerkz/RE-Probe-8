@@ -334,7 +334,7 @@ fun SettingsSheet(
             }
             Spacer(Modifier.height(6.dp))
             Text(
-                text = "/snapshot returns the current compact Self-Diag ProbeReport JSON. No LAN interface is bound.",
+                text = "/snapshot returns the current compact Self-Diagnosis ProbeReport JSON. No LAN interface is bound.",
                 style = MaterialTheme.typography.labelSmall,
                 color = ReProbeColors.TextSecondary,
             )

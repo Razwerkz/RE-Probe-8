@@ -73,7 +73,7 @@ fun SelfDiagScreen(
         ) {
             Column(modifier = Modifier.weight(1f)) {
                 Text(
-                    text = "HOST READINESS // SELF-DIAG",
+                    text = "HOST READINESS // SELF-DIAGNOSIS",
                     style = MaterialTheme.typography.labelSmall,
                     color = ReProbeColors.Crimson,
                 )

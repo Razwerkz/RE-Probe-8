@@ -188,7 +188,7 @@ fun ReScreen(modifier: Modifier = Modifier) {
         Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
             Column(modifier = Modifier.weight(1f)) {
                 Text(
-                    text = "RE WORKBENCH",
+                    text = "REVERSE-ENGINEERING WORKBENCH",
                     style = MaterialTheme.typography.labelSmall,
                     color = ReProbeColors.Crimson,
                 )

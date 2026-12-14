@@ -10,7 +10,7 @@ class ProbePluginContractTest {
     @Test
     fun `probe modes are declared in exact roadmap order with labels`() {
         assertEquals(
-            listOf("USB", "Network", "Bluetooth", "Camera", "Self-Diag", "Hacking", "RE", "Inference"),
+            listOf("USB", "Network", "Bluetooth", "Camera", "Self-Diagnosis", "Hacking", "Reverse-Engineering", "Inference"),
             ProbeMode.entries.map { it.label },
         )
         assertEquals(

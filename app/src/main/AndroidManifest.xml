@@ -6,7 +6,7 @@
     <!-- Android 17 (API 37): required so same-profile loopback HTTP is permitted. -->
     <uses-permission android:name="android.permission.USE_LOOPBACK_INTERFACE" />
 
-    <!-- Future-mode permissions, declared up front so Self-Diag can audit grant states. -->
+    <!-- Future-mode permissions, declared up front so Self-Diagnosis can audit grant states. -->
     <uses-permission android:name="android.permission.ACCESS_LOCAL_NETWORK" />
     <uses-permission android:name="android.permission.BLUETOOTH_SCAN" />
     <uses-permission android:name="android.permission.BLUETOOTH_CONNECT" />

@@ -12,9 +12,9 @@ enum class ProbeMode(val label: String) {
     NETWORK("Network"),
     BLUETOOTH("Bluetooth"),
     CAMERA("Camera"),
-    SELF_DIAG("Self-Diag"),
+    SELF_DIAG("Self-Diagnosis"),
     HACKING("Hacking"),
-    RE("RE"),
+    RE("Reverse-Engineering"),
     INFERENCE("Inference"),
 }
 

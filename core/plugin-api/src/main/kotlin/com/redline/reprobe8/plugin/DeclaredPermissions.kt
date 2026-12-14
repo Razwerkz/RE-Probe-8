@@ -2,7 +2,7 @@ package com.redline.reprobe8.plugin
 
 /**
  * Permissions declared in the Android 17 manifest. Kept in the contract module
- * so Self-Diag can audit every declared grant state and the app shell's plugin
+ * so Self-Diagnosis can audit every declared grant state and the app shell's plugin
  * registry shares the same names.
  */
 object DeclaredPermissions {

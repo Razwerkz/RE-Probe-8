@@ -63,7 +63,7 @@ fun buildSelfDiagReport(telemetry: HostTelemetry): ProbeReport {
     }
 
     val voltageText = telemetry.batteryVoltageMv?.let { "$it mV" } ?: "voltage n/a"
-    val summary = "Self-Diag snapshot: $voltageText, ${telemetry.chargingState} (${telemetry.powerSource}), " +
+    val summary = "Self-Diagnosis snapshot: $voltageText, ${telemetry.chargingState} (${telemetry.powerSource}), " +
         "$availableMb/$totalMb MB RAM free, thermal ${telemetry.thermalStatus}"
 
     return ProbeReport(
@@ -73,7 +73,7 @@ fun buildSelfDiagReport(telemetry: HostTelemetry): ProbeReport {
         metrics = metrics,
         permissions = permissions,
         findings = findings,
-        notes = listOf("Collected on-device by Self-Diag readiness screen"),
+        notes = listOf("Collected on-device by Self-Diagnosis readiness screen"),
     )
 }
 
@@ -109,7 +109,7 @@ internal fun degradedHostTelemetry(
 
 /**
  * Runs each host telemetry source defensively so an OEM framework quirk in one
- * API degrades that reading instead of crashing or stranding the Self-Diag screen.
+ * API degrades that reading instead of crashing or stranding the Self-Diagnosis screen.
  */
 internal fun collectHostTelemetrySafely(
     collectBattery: () -> BatterySnapshot,
