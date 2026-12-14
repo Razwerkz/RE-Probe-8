@@ -268,7 +268,7 @@ private fun ModelPicker(
                 }
                 Spacer(Modifier.height(2.dp))
                 Text(
-                    text = "${selected.contextLabel} context · ${selected.id.take(18)}…",
+                    text = "${selected.contextLabel} context window",
                     style = MaterialTheme.typography.labelSmall,
                     color = ReProbeColors.TextSecondary,
                     maxLines = 1,

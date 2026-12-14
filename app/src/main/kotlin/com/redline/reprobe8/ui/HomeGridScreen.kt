@@ -88,7 +88,7 @@ fun HomeGridScreen(
                     onClick = { onPluginClick(plugin.mode) },
                     modifier = Modifier
                         .fillMaxWidth()
-                        .aspectRatio(if (isUnfolded) 1.35f else 0.98f),
+                        .aspectRatio(if (isUnfolded) 0.85f else 1.15f),
                 )
             }
         }
@@ -307,7 +307,7 @@ private fun ModeCard(
                 text = plugin.summary,
                 style = MaterialTheme.typography.bodySmall,
                 color = ReProbeColors.TextSecondary,
-                maxLines = if (isUnfolded) 5 else 3,
+                maxLines = if (isUnfolded) 5 else 4,
                 overflow = TextOverflow.Ellipsis,
             )
             Spacer(Modifier.weight(1f))
