@@ -9,12 +9,14 @@ import com.redline.reprobe8.llm.LlmFunctionCall
 import com.redline.reprobe8.llm.LlmFunctionSpec
 import com.redline.reprobe8.llm.LlmModel
 import com.redline.reprobe8.llm.LlmProviderAvailability
+import com.redline.reprobe8.llm.LlmProviderInfo
 import com.redline.reprobe8.llm.LlmToolCall
 import com.redline.reprobe8.llm.LlmToolSpec
 import com.redline.reprobe8.llm.ModelLoadStatus
 import com.redline.reprobe8.llm.ServerStatus
 import java.io.IOException
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.emptyFlow
@@ -40,11 +42,12 @@ class NanoLlmClientTest {
         var countTokensCalls = 0
         val generateCalls = mutableListOf<Pair<NanoModelConfig, NanoGenerateRequest>>()
         var generateFlow: (NanoGenerateRequest) -> Flow<NanoStreamEvent> = { emptyFlow() }
+        var downloadFlow: Flow<NanoDownloadEvent> = emptyFlow()
 
         override suspend fun probe(config: NanoModelConfig): NanoCapabilities =
             capabilities[config] ?: NanoCapabilities(NanoFeatureStatus.UNAVAILABLE, config)
 
-        override fun download(config: NanoModelConfig): Flow<NanoDownloadEvent> = emptyFlow()
+        override fun download(config: NanoModelConfig): Flow<NanoDownloadEvent> = downloadFlow
 
         override suspend fun countTokens(config: NanoModelConfig, request: NanoGenerateRequest): Int {
             countTokensCalls++
@@ -392,10 +395,10 @@ class NanoLlmClientTest {
 
         val genericNano = NanoErrorMapper.userMessage(NanoException(message = "boom"))
         assertTrue(genericNano.contains("boom"))
-        assertTrue(genericNano.contains("Settings"))
+        assertTrue(genericNano.contains("Settings → Gemini Nano (AICore) for status."))
         val generic = NanoErrorMapper.userMessage(IllegalStateException("other"))
         assertTrue(generic.contains("other"))
-        assertTrue(generic.contains("Settings"))
+        assertTrue(generic.contains("Settings → Gemini Nano (AICore) for status."))
         assertNull(NanoErrorMapper.retryDelaySeconds(null))
 
         listOf(
@@ -407,18 +410,24 @@ class NanoLlmClientTest {
             val message = NanoErrorMapper.userMessage(NanoException(code, message = "detail"))
             assertTrue(message.contains("unavailable"))
             assertTrue(message.contains("update"))
-            assertTrue(message.contains("Settings"))
+            assertTrue(message.endsWith("open Settings → Gemini Nano (AICore) to check or update it."))
         }
 
         val disk = NanoErrorMapper.userMessage(NanoErrorCodes.NOT_ENOUGH_DISK_SPACE, "disk")
-        assertTrue(disk.contains("storage"))
-        assertTrue(disk.contains("Settings"))
+        assertEquals(
+            "Not enough free storage to download Gemini Nano; free space and retry in Settings → Gemini Nano (AICore).",
+            disk,
+        )
         val tooLarge = NanoErrorMapper.userMessage(NanoErrorCodes.REQUEST_TOO_LARGE, "big")
-        assertTrue(tooLarge.contains("too large"))
-        assertTrue(tooLarge.contains("Settings"))
+        assertEquals(
+            "Gemini Nano request is too large for the model context; shorten the prompt or switch provider in Settings.",
+            tooLarge,
+        )
         val tooSmall = NanoErrorMapper.userMessage(NanoErrorCodes.REQUEST_TOO_SMALL, "small")
-        assertTrue(tooSmall.contains("too small"))
-        assertTrue(tooSmall.contains("Settings"))
+        assertEquals(
+            "Gemini Nano request is too small; add more input and retry, or switch provider in Settings.",
+            tooSmall,
+        )
     }
 
     private fun NanoErrorMapper.userMessage(code: String, errorMessage: String): String =
@@ -469,7 +478,7 @@ class NanoLlmClientTest {
         val manager = NanoModelManager(backend)
         val client = NanoLlmClient(backend, manager)
         manager.refresh()
-        val infos = mutableListOf<com.redline.reprobe8.llm.LlmProviderInfo>()
+        val infos = mutableListOf<LlmProviderInfo>()
 
         val job = launch { client.providerInfoFlow().collect { infos += it } }
         runCurrent()
@@ -481,6 +490,49 @@ class NanoLlmClientTest {
         runCurrent()
         assertEquals(LlmProviderAvailability.AVAILABLE, infos.last().availability)
         assertTrue(infos.last().toolCallingSupported)
+        job.cancel()
+    }
+
+    @Test
+    fun `providerInfoFlow emits distinct unavailable downloading and available transitions`() = runTest {
+        val gate = CompletableDeferred<Unit>()
+        val backend = FakeNanoBackend()
+        val manager = NanoModelManager(backend)
+        val client = NanoLlmClient(backend, manager)
+        val infos = mutableListOf<LlmProviderInfo>()
+
+        val job = launch { client.providerInfoFlow().collect { infos += it } }
+        runCurrent()
+        assertEquals(listOf(LlmProviderAvailability.UNAVAILABLE), infos.map { it.availability })
+
+        backend.capabilities[stable] = NanoCapabilities(
+            status = NanoFeatureStatus.DOWNLOADABLE,
+            config = stable,
+        )
+        manager.refresh()
+        runCurrent()
+        assertEquals(LlmProviderAvailability.DOWNLOADABLE, infos.last().availability)
+
+        backend.downloadFlow = flow {
+            emit(NanoDownloadEvent.Started(100L))
+            gate.await()
+            emit(NanoDownloadEvent.Completed)
+        }
+        val downloadJob = launch { manager.download() }
+        runCurrent()
+        assertEquals(LlmProviderAvailability.DOWNLOADING, infos.last().availability)
+
+        backend.capabilities[stable] = availableCaps(functionCalling = true)
+        gate.complete(Unit)
+        downloadJob.join()
+        runCurrent()
+        assertEquals(LlmProviderAvailability.AVAILABLE, infos.last().availability)
+        assertTrue(infos.last().toolCallingSupported)
+
+        val emittedCount = infos.size
+        manager.refresh()
+        runCurrent()
+        assertEquals(emittedCount, infos.size)
         job.cancel()
     }
 }

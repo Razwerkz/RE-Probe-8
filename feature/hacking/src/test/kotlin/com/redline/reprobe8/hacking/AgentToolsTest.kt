@@ -3,6 +3,8 @@ package com.redline.reprobe8.hacking
 import com.redline.reprobe8.agent.tools.ProbeToolSpec
 import com.redline.reprobe8.agent.tools.ToolAvailability
 import com.redline.reprobe8.agent.tools.ToolRisk
+import com.redline.reprobe8.nano.MlKitToolSchemaMapper
+import com.redline.reprobe8.nano.NanoToolDeclaration
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
@@ -91,5 +93,37 @@ class AgentToolsTest {
         assertEquals(listOf("selfdiag.snapshot"), specs.map { it.function.name })
         assertTrue(specs.single().function.description.contains("Host readiness snapshot"))
         assertEquals("object", specs.single().function.parameters.getValue("type").jsonPrimitive.content)
+    }
+
+    @Test
+    fun `all live agent tool schemas convert to ML Kit declarations`() {
+        val templates = AgentToolbox.deviceToolTemplates()
+        assertEquals(
+            listOf("usb.descriptors", "selfdiag.snapshot", "ble.scan", "net.tcp_probe", "ble.gatt"),
+            templates.map { it.spec.id },
+        )
+        val toolbox = AgentToolbox(
+            templates.map { template ->
+                AgentTool(
+                    spec = template.spec,
+                    schema = template.schema,
+                    targetArgument = template.targetArgument,
+                    execute = { "" },
+                )
+            },
+        )
+        val specs = toolbox.toolSpecs()
+        assertEquals(5, specs.size)
+        specs.forEach { spec ->
+            val declaration = MlKitToolSchemaMapper.toFunctionDeclaration(
+                NanoToolDeclaration(
+                    name = spec.function.name,
+                    description = spec.function.description,
+                    parametersSchema = spec.function.parameters,
+                ),
+            )
+            assertEquals(spec.function.name, declaration.name)
+            assertTrue(declaration.parameters != null)
+        }
     }
 }

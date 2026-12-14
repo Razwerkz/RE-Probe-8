@@ -46,6 +46,8 @@ dependencies {
     implementation(libs.androidx.compose.foundation)
     implementation(libs.androidx.compose.material3)
 
+    testImplementation(project(":core:nano"))
+    testImplementation(libs.mlkit.genai.schema)
     testImplementation(libs.junit)
     testImplementation(libs.kotlinx.coroutines.test)
 }

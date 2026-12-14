@@ -38,6 +38,12 @@ data class AgentTool(
     val execute: suspend (Map<String, String>) -> String,
 )
 
+data class DeviceToolTemplate(
+    val spec: ProbeToolSpec,
+    val schema: JsonObject,
+    val targetArgument: String? = null,
+)
+
 /** Parses flattened JSON tool arguments; malformed input yields an empty map. */
 fun parseToolArguments(text: String): Map<String, String> = runCatching {
     Json.parseToJsonElement(text.ifBlank { "{}" }).jsonObject.mapValues { (_, value) ->
@@ -63,143 +69,158 @@ class AgentToolbox(val tools: List<AgentTool>) {
         }
 
     companion object {
+        internal fun deviceToolTemplates(): List<DeviceToolTemplate> = listOf(
+            DeviceToolTemplate(
+                spec = ProbeToolSpec(
+                    id = "usb.descriptors",
+                    title = "USB descriptor tree",
+                    description = "Read-only OTG descriptor enumeration from the Host Descriptor Engine.",
+                    risk = ToolRisk.READ_ONLY,
+                    availability = ToolAvailability.AVAILABLE,
+                    requiredPermissions = emptyList(),
+                    inputHint = "none",
+                ),
+                schema = objectSchema(emptyMap()),
+            ),
+            DeviceToolTemplate(
+                spec = ProbeToolSpec(
+                    id = "selfdiag.snapshot",
+                    title = "Host readiness snapshot",
+                    description = "Battery, memory, thermal and permission audit.",
+                    risk = ToolRisk.READ_ONLY,
+                    availability = ToolAvailability.AVAILABLE,
+                    requiredPermissions = emptyList(),
+                    inputHint = "none",
+                ),
+                schema = objectSchema(emptyMap()),
+            ),
+            DeviceToolTemplate(
+                spec = ProbeToolSpec(
+                    id = "ble.scan",
+                    title = "BLE advertiser scan",
+                    description = "Passive BLE scan for 5 seconds (process-wide 4 scans per 30s throttle).",
+                    risk = ToolRisk.READ_ONLY,
+                    availability = ToolAvailability.AVAILABLE,
+                    requiredPermissions = listOf(
+                        PERMISSION_BLUETOOTH_SCAN,
+                        PERMISSION_BLUETOOTH_CONNECT,
+                        PERMISSION_ACCESS_FINE_LOCATION,
+                    ),
+                    inputHint = "none",
+                ),
+                schema = objectSchema(emptyMap()),
+            ),
+            DeviceToolTemplate(
+                spec = ProbeToolSpec(
+                    id = "net.tcp_probe",
+                    title = "TCP service probe",
+                    description = "Connect to a scoped host/port and report reachability. Active tool: requires per-call approval.",
+                    risk = ToolRisk.ACTIVE,
+                    availability = ToolAvailability.AVAILABLE,
+                    requiredPermissions = listOf(PERMISSION_ACCESS_LOCAL_NETWORK),
+                    inputHint = "host, port",
+                ),
+                schema = objectSchema(
+                    mapOf(
+                        "host" to stringProp("Target host inside the approved scope"),
+                        "port" to intProp("TCP port 1..65535"),
+                    ),
+                ),
+                targetArgument = "host",
+            ),
+            DeviceToolTemplate(
+                spec = ProbeToolSpec(
+                    id = "ble.gatt",
+                    title = "BLE GATT explorer",
+                    description = "Read-only GATT service/characteristic discovery for a scoped Bluetooth address. Active tool: requires per-call approval.",
+                    risk = ToolRisk.ACTIVE,
+                    availability = ToolAvailability.AVAILABLE,
+                    requiredPermissions = listOf(PERMISSION_BLUETOOTH_CONNECT),
+                    inputHint = "address",
+                ),
+                schema = objectSchema(
+                    mapOf("address" to stringProp("Bluetooth address inside the approved scope")),
+                ),
+                targetArgument = "address",
+            ),
+        )
+
         fun forDevice(context: Context): AgentToolbox {
             val appContext = context.applicationContext
             val networkEngine = NetworkProbeEngine(appContext)
             val bleEngine = BleProbeEngine(appContext)
+            val templates = deviceToolTemplates().associateBy { it.spec.id }
+
+            fun tool(id: String, execute: suspend (Map<String, String>) -> String): AgentTool {
+                val template = templates.getValue(id)
+                return AgentTool(
+                    spec = template.spec,
+                    schema = template.schema,
+                    targetArgument = template.targetArgument,
+                    execute = execute,
+                )
+            }
+
             return AgentToolbox(
                 listOf(
-                    AgentTool(
-                        spec = ProbeToolSpec(
-                            id = "usb.descriptors",
-                            title = "USB descriptor tree",
-                            description = "Read-only OTG descriptor enumeration from the Host Descriptor Engine.",
-                            risk = ToolRisk.READ_ONLY,
-                            availability = ToolAvailability.AVAILABLE,
-                            requiredPermissions = emptyList(),
-                            inputHint = "none",
-                        ),
-                        schema = objectSchema(emptyMap()),
-                        execute = {
-                            val snapshot = UsbHostCollector(appContext).collect()
-                            if (snapshot.devices.isEmpty()) {
-                                "No USB devices attached."
-                            } else {
-                                snapshot.devices.joinToString("\n---\n") { formatUsbDeviceTree(it) }
-                            }
-                        },
-                    ),
-                    AgentTool(
-                        spec = ProbeToolSpec(
-                            id = "selfdiag.snapshot",
-                            title = "Host readiness snapshot",
-                            description = "Battery, memory, thermal and permission audit.",
-                            risk = ToolRisk.READ_ONLY,
-                            availability = ToolAvailability.AVAILABLE,
-                            requiredPermissions = emptyList(),
-                            inputHint = "none",
-                        ),
-                        schema = objectSchema(emptyMap()),
-                        execute = {
-                            buildSelfDiagReport(HostTelemetryCollector(appContext).collect())
-                                .toCompactPromptJson()
-                        },
-                    ),
-                    AgentTool(
-                        spec = ProbeToolSpec(
-                            id = "ble.scan",
-                            title = "BLE advertiser scan",
-                            description = "Passive BLE scan for 5 seconds (process-wide 4 scans per 30s throttle).",
-                            risk = ToolRisk.READ_ONLY,
-                            availability = ToolAvailability.AVAILABLE,
-                            requiredPermissions = listOf(
-                                PERMISSION_BLUETOOTH_SCAN,
-                                PERMISSION_BLUETOOTH_CONNECT,
-                                PERMISSION_ACCESS_FINE_LOCATION,
-                            ),
-                            inputHint = "none",
-                        ),
-                        schema = objectSchema(emptyMap()),
-                        execute = {
-                            when (val result = bleEngine.scanBle(5_000L)) {
-                                is BleScanOutcome.Success -> {
-                                    val lines = result.result.devices.map { device ->
-                                        String.format(
-                                            Locale.US,
-                                            "%s %s RSSI=%d UUIDs=%d",
-                                            device.name ?: "(unnamed)",
-                                            device.address,
-                                            device.rssi,
-                                            device.serviceUuids.size,
-                                        )
-                                    }
-                                    if (lines.isEmpty()) "No BLE devices found." else lines.joinToString("\n")
+                    tool("usb.descriptors") {
+                        val snapshot = UsbHostCollector(appContext).collect()
+                        if (snapshot.devices.isEmpty()) {
+                            "No USB devices attached."
+                        } else {
+                            snapshot.devices.joinToString("\n---\n") { formatUsbDeviceTree(it) }
+                        }
+                    },
+                    tool("selfdiag.snapshot") {
+                        buildSelfDiagReport(HostTelemetryCollector(appContext).collect())
+                            .toCompactPromptJson()
+                    },
+                    tool("ble.scan") {
+                        when (val result = bleEngine.scanBle(5_000L)) {
+                            is BleScanOutcome.Success -> {
+                                val lines = result.result.devices.map { device ->
+                                    String.format(
+                                        Locale.US,
+                                        "%s %s RSSI=%d UUIDs=%d",
+                                        device.name ?: "(unnamed)",
+                                        device.address,
+                                        device.rssi,
+                                        device.serviceUuids.size,
+                                    )
                                 }
-                                is BleScanOutcome.Throttled -> {
-                                    val waitSeconds = (result.retryAfterMs + 999L) / 1000L
-                                    "BLE scan throttled: wait ${waitSeconds}s (4 scans per 30s)."
-                                }
-                                is BleScanOutcome.Failure -> result.message
+                                if (lines.isEmpty()) "No BLE devices found." else lines.joinToString("\n")
                             }
-                        },
-                    ),
-                    AgentTool(
-                        spec = ProbeToolSpec(
-                            id = "net.tcp_probe",
-                            title = "TCP service probe",
-                            description = "Connect to a scoped host/port and report reachability. Active tool: requires per-call approval.",
-                            risk = ToolRisk.ACTIVE,
-                            availability = ToolAvailability.AVAILABLE,
-                            requiredPermissions = listOf(PERMISSION_ACCESS_LOCAL_NETWORK),
-                            inputHint = "host, port",
-                        ),
-                        schema = objectSchema(
-                            mapOf(
-                                "host" to stringProp("Target host inside the approved scope"),
-                                "port" to intProp("TCP port 1..65535"),
-                            ),
-                        ),
-                        targetArgument = "host",
-                        execute = { args ->
-                            val host = args["host"].orEmpty().trim()
-                            val port = args["port"]?.trim()?.toIntOrNull()
-                            if (host.isBlank() || port == null || port !in 1..65535) {
-                                "Missing host or invalid port."
-                            } else {
-                                when (val result = networkEngine.probeTcp(host, port)) {
-                                    is NetworkProbeEngine.ProbeResult.Success ->
-                                        "TCP $host:$port reachable\n" + result.lines.joinToString("\n")
-                                    is NetworkProbeEngine.ProbeResult.Failure -> result.message
-                                }
+                            is BleScanOutcome.Throttled -> {
+                                val waitSeconds = (result.retryAfterMs + 999L) / 1000L
+                                "BLE scan throttled: wait ${waitSeconds}s (4 scans per 30s)."
                             }
-                        },
-                    ),
-                    AgentTool(
-                        spec = ProbeToolSpec(
-                            id = "ble.gatt",
-                            title = "BLE GATT explorer",
-                            description = "Read-only GATT service/characteristic discovery for a scoped Bluetooth address. Active tool: requires per-call approval.",
-                            risk = ToolRisk.ACTIVE,
-                            availability = ToolAvailability.AVAILABLE,
-                            requiredPermissions = listOf(PERMISSION_BLUETOOTH_CONNECT),
-                            inputHint = "address",
-                        ),
-                        schema = objectSchema(
-                            mapOf("address" to stringProp("Bluetooth address inside the approved scope")),
-                        ),
-                        targetArgument = "address",
-                        execute = { args ->
-                            val address = args["address"].orEmpty().trim()
-                            if (address.isBlank()) {
-                                "Missing Bluetooth address."
-                            } else {
-                                when (val result = bleEngine.exploreGatt(address, 6_000L)) {
-                                    is BleGattOutcome.Success -> result.lines.joinToString("\n")
-                                    is BleGattOutcome.Failure -> result.message
-                                }
+                            is BleScanOutcome.Failure -> result.message
+                        }
+                    },
+                    tool("net.tcp_probe") { args ->
+                        val host = args["host"].orEmpty().trim()
+                        val port = args["port"]?.trim()?.toIntOrNull()
+                        if (host.isBlank() || port == null || port !in 1..65535) {
+                            "Missing host or invalid port."
+                        } else {
+                            when (val result = networkEngine.probeTcp(host, port)) {
+                                is NetworkProbeEngine.ProbeResult.Success ->
+                                    "TCP $host:$port reachable\n" + result.lines.joinToString("\n")
+                                is NetworkProbeEngine.ProbeResult.Failure -> result.message
                             }
-                        },
-                    ),
+                        }
+                    },
+                    tool("ble.gatt") { args ->
+                        val address = args["address"].orEmpty().trim()
+                        if (address.isBlank()) {
+                            "Missing Bluetooth address."
+                        } else {
+                            when (val result = bleEngine.exploreGatt(address, 6_000L)) {
+                                is BleGattOutcome.Success -> result.lines.joinToString("\n")
+                                is BleGattOutcome.Failure -> result.message
+                            }
+                        }
+                    },
                 ),
             )
         }
