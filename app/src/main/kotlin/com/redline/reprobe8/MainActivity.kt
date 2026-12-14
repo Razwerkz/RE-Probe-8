@@ -1,0 +1,109 @@
+package com.redline.reprobe8
+
+import android.graphics.Color
+import android.os.Bundle
+import androidx.activity.ComponentActivity
+import androidx.activity.SystemBarStyle
+import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
+import androidx.compose.material3.windowsizeclass.ExperimentalMaterial3WindowSizeClassApi
+import androidx.compose.material3.windowsizeclass.WindowWidthSizeClass
+import androidx.compose.material3.windowsizeclass.calculateWindowSizeClass
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.platform.LocalContext
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.redline.reprobe8.data.SettingsRepository
+import com.redline.reprobe8.llm.DEFAULT_LLM_BASE_URL
+import com.redline.reprobe8.llm.LlmClient
+import com.redline.reprobe8.llm.ServerStatus
+import com.redline.reprobe8.plugin.ProbeMode
+import com.redline.reprobe8.plugin.SafetyMode
+import com.redline.reprobe8.ui.HomeGridScreen
+import com.redline.reprobe8.ui.ModeDetailScreen
+import com.redline.reprobe8.ui.SettingsSheet
+import com.redline.reprobe8.ui.theme.ReProbeTheme
+import kotlinx.coroutines.launch
+
+class MainActivity : ComponentActivity() {
+    @OptIn(ExperimentalMaterial3WindowSizeClassApi::class)
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        enableEdgeToEdge(
+            statusBarStyle = SystemBarStyle.dark(Color.TRANSPARENT),
+            navigationBarStyle = SystemBarStyle.dark(Color.TRANSPARENT),
+        )
+        setContent {
+            ReProbeTheme {
+                val windowSizeClass = calculateWindowSizeClass(this@MainActivity)
+                val isUnfolded = windowSizeClass.widthSizeClass != WindowWidthSizeClass.Compact
+                ReProbeApp(isUnfolded = isUnfolded)
+            }
+        }
+    }
+}
+
+@Composable
+fun ReProbeApp(isUnfolded: Boolean) {
+    val context = LocalContext.current.applicationContext
+    val settingsRepository = remember { SettingsRepository(context) }
+    val llmBaseUrl by settingsRepository.llmBaseUrl.collectAsStateWithLifecycle(
+        initialValue = DEFAULT_LLM_BASE_URL,
+    )
+
+    val llmClient = remember(llmBaseUrl) { LlmClient(llmBaseUrl) }
+    DisposableEffect(llmClient) {
+        onDispose { llmClient.close() }
+    }
+    val healthFlow = remember(llmClient) { llmClient.healthFlow() }
+    val serverStatus by healthFlow.collectAsStateWithLifecycle(
+        initialValue = ServerStatus.OFFLINE,
+    )
+
+    val plugins = remember { defaultPlugins() }
+    val pluginsByMode = remember(plugins) { plugins.associateBy { it.mode } }
+    var selectedModeName by rememberSaveable { mutableStateOf<String?>(null) }
+    var showSettings by rememberSaveable { mutableStateOf(false) }
+    val scope = rememberCoroutineScope()
+
+    val selectedPlugin = selectedModeName?.let { pluginsByMode[ProbeMode.valueOf(it)] }
+    val sendToInference: (String) -> Unit = { _ ->
+        selectedModeName = ProbeMode.INFERENCE.name
+    }
+
+    when (val plugin = selectedPlugin) {
+        null -> HomeGridScreen(
+            plugins = plugins,
+            serverStatus = serverStatus,
+            safetyMode = SafetyMode.PASSIVE_ONLY,
+            llmBaseUrl = llmBaseUrl,
+            isUnfolded = isUnfolded,
+            onOpenSettings = { showSettings = true },
+            onPluginClick = { mode -> selectedModeName = mode.name },
+        )
+
+        else -> ModeDetailScreen(
+            plugin = plugin,
+            isUnfolded = isUnfolded,
+            onBack = { selectedModeName = null },
+            onSendToInference = sendToInference,
+        )
+    }
+
+    if (showSettings) {
+        SettingsSheet(
+            currentBaseUrl = llmBaseUrl,
+            onDismiss = { showSettings = false },
+            onSave = { url ->
+                scope.launch { settingsRepository.setLlmBaseUrl(url) }
+                showSettings = false
+            },
+        )
+    }
+}

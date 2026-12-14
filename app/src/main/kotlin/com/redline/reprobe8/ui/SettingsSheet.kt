@@ -1,0 +1,137 @@
+package com.redline.reprobe8.ui
+
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material3.Button
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.rememberModalBottomSheetState
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.unit.dp
+import com.redline.reprobe8.isValidLlmBaseUrl
+import com.redline.reprobe8.llm.DEFAULT_LLM_BASE_URL
+import com.redline.reprobe8.normalizeLlmBaseUrl
+import com.redline.reprobe8.ui.theme.ReProbeColors
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun SettingsSheet(
+    currentBaseUrl: String,
+    onDismiss: () -> Unit,
+    onSave: (String) -> Unit,
+) {
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    var text by remember(currentBaseUrl) { mutableStateOf(currentBaseUrl) }
+    var error by remember { mutableStateOf<String?>(null) }
+
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = sheetState,
+        containerColor = ReProbeColors.Steel,
+        contentColor = ReProbeColors.TextPrimary,
+        scrimColor = Color.Black.copy(alpha = 0.6f),
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 20.dp)
+                .padding(bottom = 24.dp),
+        ) {
+            Text(
+                text = "SETTINGS // LOCAL LLM",
+                style = MaterialTheme.typography.labelSmall,
+                color = ReProbeColors.Crimson,
+            )
+            Spacer(Modifier.height(10.dp))
+            Text(
+                text = "LLM server base URL",
+                style = MaterialTheme.typography.titleMedium,
+                color = ReProbeColors.TextPrimary,
+            )
+            Spacer(Modifier.height(4.dp))
+            Text(
+                text = "Points at the llama.cpp server running locally inside Termux. RE Probe 8 never starts, stops or manages Termux and never reads GGUF files.",
+                style = MaterialTheme.typography.bodySmall,
+                color = ReProbeColors.TextSecondary,
+            )
+            Spacer(Modifier.height(14.dp))
+            OutlinedTextField(
+                value = text,
+                onValueChange = { value ->
+                    text = value
+                    error = null
+                },
+                modifier = Modifier.fillMaxWidth(),
+                label = { Text("Base URL", style = MaterialTheme.typography.labelMedium) },
+                singleLine = true,
+                isError = error != null,
+                supportingText = {
+                    Text(
+                        text = error ?: "Default: $DEFAULT_LLM_BASE_URL",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = if (error != null) ReProbeColors.Danger else ReProbeColors.TextSecondary,
+                    )
+                },
+                keyboardOptions = KeyboardOptions(
+                    keyboardType = KeyboardType.Uri,
+                    imeAction = ImeAction.Done,
+                ),
+            )
+            Spacer(Modifier.height(10.dp))
+            Row(modifier = Modifier.fillMaxWidth()) {
+                TextButton(
+                    onClick = {
+                        text = DEFAULT_LLM_BASE_URL
+                        error = null
+                    },
+                ) {
+                    Text(
+                        text = "RESET DEFAULT",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = ReProbeColors.TextSecondary,
+                    )
+                }
+                Spacer(Modifier.weight(1f))
+                Button(
+                    onClick = {
+                        val normalized = normalizeLlmBaseUrl(text)
+                        if (!isValidLlmBaseUrl(normalized)) {
+                            error = "Enter a valid http(s) URL with a host"
+                        } else {
+                            onSave(normalized)
+                        }
+                    },
+                ) {
+                    Text(
+                        text = "SAVE",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = Color.White,
+                    )
+                }
+            }
+            Spacer(Modifier.height(8.dp))
+            Text(
+                text = "Cleartext HTTP is permitted only for 127.0.0.1 and localhost. Health checks poll every 5 seconds while the app is foregrounded.",
+                style = MaterialTheme.typography.labelSmall,
+                color = ReProbeColors.TextSecondary,
+            )
+        }
+    }
+}
