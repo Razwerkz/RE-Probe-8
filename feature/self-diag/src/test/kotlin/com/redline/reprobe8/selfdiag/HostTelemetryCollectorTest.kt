@@ -42,7 +42,9 @@ class HostTelemetryCollectorTest {
         assertEquals("DENIED", report.permissions["CAMERA"])
         assertEquals("GRANTED", report.permissions["INTERNET"])
         assertTrue(report.findings.any { it.contains("CAMERA") })
+        assertTrue(report.summary.startsWith("Self-Diagnosis snapshot:"))
         assertTrue(report.summary.contains("4321 mV"))
+        assertTrue(report.notes.contains("Collected on-device by Self-Diagnosis readiness screen"))
 
         val json = report.toCompactPromptJson()
         assertTrue(json.contains("\"mode\":\"SELF_DIAG\""))

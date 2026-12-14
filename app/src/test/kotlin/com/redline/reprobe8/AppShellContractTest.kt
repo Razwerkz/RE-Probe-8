@@ -69,7 +69,7 @@ class AppShellContractTest {
         assertEquals(PluginStatus.ACTIVE, re.status)
         assertTrue(re.requiredPermissions.contains(DeclaredPermissions.INTERNET))
         assertTrue(re.requiredPermissions.contains(DeclaredPermissions.USE_LOOPBACK_INTERFACE))
-        assertTrue(re.summary.isNotBlank())
+        assertTrue(re.summary.startsWith("Reverse-engineering workbench"))
 
         val usb = plugins.first { it.mode == ProbeMode.USB }
         assertEquals(PluginStatus.ACTIVE, usb.status)
