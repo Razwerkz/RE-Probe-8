@@ -1,0 +1,91 @@
+package com.redline.reprobe8.camera
+
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
+import org.junit.Test
+
+class CameraModelsTest {
+
+    @Test
+    fun `modes cover required camera tools in order`() {
+        assertEquals(
+            listOf("PCB LOUPE", "OCR / BARCODE", "NV LOW LIGHT", "NIR / UVC", "PWM / LED"),
+            CameraMode.entries.map { it.label },
+        )
+    }
+
+    @Test
+    fun `luminance analyzer respects row and pixel strides`() {
+        val data = ByteArray(6 * 3)
+        val rows = listOf(
+            intArrayOf(10, 20, 30, 40),
+            intArrayOf(50, 60, 70, 80),
+            intArrayOf(90, 100, 110, 120),
+        )
+        rows.forEachIndexed { y, values ->
+            values.forEachIndexed { x, value ->
+                data[y * 6 + x] = value.toByte()
+            }
+        }
+        val stats = LuminanceAnalyzer.analyzeYPlane(
+            data = data,
+            width = 4,
+            height = 3,
+            rowStride = 6,
+            pixelStride = 1,
+            sampleStep = 1,
+        )
+        assertEquals(65.0, stats.average, 0.001)
+        assertEquals(120.0, stats.peak, 0.001)
+
+        val strided = ByteArray(8)
+        strided[0] = 10
+        strided[2] = 30
+        strided[4] = 50
+        val stridedStats = LuminanceAnalyzer.analyzeYPlane(
+            data = strided,
+            width = 3,
+            height = 1,
+            rowStride = 8,
+            pixelStride = 2,
+            sampleStep = 1,
+        )
+        assertEquals(30.0, stridedStats.average, 0.001)
+        assertEquals(50.0, stridedStats.peak, 0.001)
+    }
+
+    @Test
+    fun `luminance analyzer handles empty or degenerate input`() {
+        val stats = LuminanceAnalyzer.analyzeYPlane(ByteArray(0), 4, 4, 4)
+        assertEquals(0.0, stats.average, 0.0)
+        assertEquals(0.0, stats.peak, 0.0)
+        val zeroWidth = LuminanceAnalyzer.analyzeYPlane(ByteArray(4), 0, 4, 4)
+        assertEquals(LuminanceStats(0.0, 0.0), zeroWidth)
+    }
+
+    @Test
+    fun `pwm trace keeps last samples normalized and clamped`() {
+        val trace = PwmTrace(capacity = 3)
+        trace.add(10.0)
+        trace.add(20.0)
+        trace.add(30.0)
+        assertEquals(listOf(10.0, 20.0, 30.0), trace.samples())
+        trace.add(40.0)
+        assertEquals(listOf(20.0, 30.0, 40.0), trace.samples())
+        val normalized = trace.normalizedPoints()
+        assertEquals(3, normalized.size)
+        assertEquals(20f / 255f, normalized[0], 0.001f)
+        trace.add(300.0)
+        assertEquals(1.0f, trace.normalizedPoints().last(), 0.0001f)
+        trace.add(-5.0)
+        assertEquals(0.0f, trace.normalizedPoints().last(), 0.0001f)
+    }
+
+    @Test
+    fun `exposure boost picks maximum positive compensation`() {
+        assertNull(CameraTuning.exposureIndexForBoost(null, boost = true))
+        assertNull(CameraTuning.exposureIndexForBoost(-2..4, boost = false))
+        assertEquals(4, CameraTuning.exposureIndexForBoost(-2..4, boost = true))
+        assertEquals(0, CameraTuning.exposureIndexForBoost(0..0, boost = true))
+    }
+}
