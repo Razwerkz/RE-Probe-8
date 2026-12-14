@@ -28,6 +28,7 @@ import com.redline.reprobe8.llm.ServerStatus
 import com.redline.reprobe8.plugin.ProbeMode
 import com.redline.reprobe8.plugin.SafetyMode
 import com.redline.reprobe8.selfdiag.SelfDiagPlugin
+import com.redline.reprobe8.usb.UsbPlugin
 import com.redline.reprobe8.ui.HomeGridScreen
 import com.redline.reprobe8.ui.ModeDetailScreen
 import com.redline.reprobe8.ui.SettingsSheet
@@ -73,6 +74,7 @@ fun ReProbeApp(isUnfolded: Boolean) {
         defaultPlugins(
             inferencePlugin = InferencePlugin(llmClient),
             selfDiagPlugin = SelfDiagPlugin(),
+            usbPlugin = UsbPlugin(),
         )
     }
     val pluginsByMode = remember(plugins) { plugins.associateBy { it.mode } }

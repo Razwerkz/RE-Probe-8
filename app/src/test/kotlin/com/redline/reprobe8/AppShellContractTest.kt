@@ -13,6 +13,7 @@ import com.redline.reprobe8.plugin.ProbeMode
 import com.redline.reprobe8.plugin.ProbePlugin
 import com.redline.reprobe8.plugin.SafetyMode
 import com.redline.reprobe8.selfdiag.SelfDiagPlugin
+import com.redline.reprobe8.usb.UsbPlugin
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.emptyFlow
 import org.junit.Assert.assertEquals
@@ -27,6 +28,7 @@ class AppShellContractTest {
     private fun plugins(): List<ProbePlugin> = defaultPlugins(
         inferencePlugin = InferencePlugin(NoopLlmClient),
         selfDiagPlugin = SelfDiagPlugin(),
+        usbPlugin = UsbPlugin(),
     )
 
     @Test
@@ -38,16 +40,15 @@ class AppShellContractTest {
     }
 
     @Test
-    fun `inference and self-diag are active and remaining six are stubs with planned scope`() {
+    fun `usb inference and self-diag are active and remaining five are stubs with planned scope`() {
         val plugins = plugins()
 
         val active = plugins.filter { it.status == PluginStatus.ACTIVE }.map { it.mode }
-        assertEquals(listOf(ProbeMode.SELF_DIAG, ProbeMode.INFERENCE), active)
+        assertEquals(listOf(ProbeMode.USB, ProbeMode.SELF_DIAG, ProbeMode.INFERENCE), active)
 
         val stubs = plugins.filter { it.status == PluginStatus.STUB }
         assertEquals(
             listOf(
-                ProbeMode.USB,
                 ProbeMode.NETWORK,
                 ProbeMode.BLUETOOTH,
                 ProbeMode.CAMERA,
@@ -59,6 +60,11 @@ class AppShellContractTest {
         stubs.forEach { stub ->
             assertTrue("${stub.mode.label} must display its planned scope", stub.summary.isNotBlank())
         }
+
+        val usb = plugins.first { it.mode == ProbeMode.USB }
+        assertEquals(PluginStatus.ACTIVE, usb.status)
+        assertTrue(usb.summary.contains("Host Descriptor Engine"))
+        assertTrue(usb.requiredPermissions.isEmpty())
 
         val inference = plugins.first { it.mode == ProbeMode.INFERENCE }
         assertTrue(inference.requiredPermissions.contains(DeclaredPermissions.USE_LOOPBACK_INTERFACE))

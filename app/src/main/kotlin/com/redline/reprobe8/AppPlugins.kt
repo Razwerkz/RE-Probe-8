@@ -67,8 +67,6 @@ fun llmBaseUrlValidationError(raw: String): String? {
     }
 }
 
-private const val USB_SCOPE =
-    "Host Descriptor Engine: OTG monitor, VID/PID/class/interface/endpoint tree, offline USB-ID lookup."
 private const val NETWORK_SCOPE =
     "Local network probes: TCP/HTTP/TLS/mDNS/SSDP reconnaissance with ACCESS_LOCAL_NETWORK."
 private const val BLUETOOTH_SCOPE =
@@ -96,8 +94,9 @@ class StubPlugin(
 fun defaultPlugins(
     inferencePlugin: ProbePlugin,
     selfDiagPlugin: ProbePlugin,
+    usbPlugin: ProbePlugin,
 ): List<ProbePlugin> = listOf(
-    StubPlugin(ProbeMode.USB, USB_SCOPE),
+    usbPlugin,
     StubPlugin(ProbeMode.NETWORK, NETWORK_SCOPE),
     StubPlugin(ProbeMode.BLUETOOTH, BLUETOOTH_SCOPE),
     StubPlugin(ProbeMode.CAMERA, CAMERA_SCOPE),
