@@ -11,8 +11,10 @@ import com.redline.reprobe8.llm.ChatStreamEvent
 import com.redline.reprobe8.llm.ContextTrimmer
 import com.redline.reprobe8.llm.DEFAULT_MAX_TOKENS
 import com.redline.reprobe8.llm.FALLBACK_MODELS
+import com.redline.reprobe8.llm.GEMINI_NANO_MODEL_ID
 import com.redline.reprobe8.llm.LlmClientApi
 import com.redline.reprobe8.llm.LlmModel
+import com.redline.reprobe8.llm.LlmProviderInfo
 import com.redline.reprobe8.llm.isBelowRecommendedTokenFloor
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -83,9 +85,28 @@ private fun ChatRole.asChatRole(): String = when (this) {
     ChatRole.ASSISTANT -> ChatMessage.ROLE_ASSISTANT
 }
 
+private fun defaultModelsFor(providerInfo: LlmProviderInfo): List<LlmModel> =
+    if (providerInfo.id == "gemini-nano" || providerInfo.activeModelId == GEMINI_NANO_MODEL_ID) {
+        listOf(
+            LlmModel(
+                id = GEMINI_NANO_MODEL_ID,
+                contextLimit = providerInfo.contextLimitTokens.coerceAtLeast(1),
+                displayName = providerInfo.label,
+            ),
+        )
+    } else {
+        FALLBACK_MODELS
+    }
+
 class InferenceViewModel(private val client: LlmClientApi) : ViewModel() {
 
-    private val _uiState = MutableStateFlow(InferenceUiState())
+    private val defaultModels: List<LlmModel> = defaultModelsFor(client.providerInfo)
+    private val _uiState = MutableStateFlow(
+        InferenceUiState(
+            models = defaultModels,
+            selectedModelId = defaultModels.first().id,
+        ),
+    )
     val uiState: StateFlow<InferenceUiState> = _uiState.asStateFlow()
 
     private var nextMessageId: Long = 1L
@@ -98,8 +119,8 @@ class InferenceViewModel(private val client: LlmClientApi) : ViewModel() {
         if (_uiState.value.isRefreshingModels) return
         _uiState.update { it.copy(isRefreshingModels = true) }
         viewModelScope.launch {
-            val fetched = runCatching { client.fetchModels() }.getOrDefault(FALLBACK_MODELS)
-            val resolved = fetched.ifEmpty { FALLBACK_MODELS }
+            val fetched = runCatching { client.fetchModels() }.getOrNull()
+            val resolved = fetched?.takeIf { it.isNotEmpty() } ?: defaultModels
             _uiState.update { state ->
                 val selection = state.selectedModelId
                     .takeIf { id -> resolved.any { it.id == id } }

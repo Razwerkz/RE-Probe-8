@@ -38,23 +38,16 @@ class NanoModelManager(
     private val stableConfig: NanoModelConfig = NanoModelConfig.STABLE_DEFAULT,
     private val previewConfig: NanoModelConfig = NanoModelConfig.PREVIEW_FAST,
 ) {
-    private val refreshMutex = Mutex()
+    private val mutex = Mutex()
     private val _state = MutableStateFlow(NanoModelState())
     val state: StateFlow<NanoModelState> = _state.asStateFlow()
 
-    suspend fun refresh(): NanoModelState = refreshMutex.withLock {
-        val selected = probeAndSelect()
-        _state.update { current ->
-            current.copy(
-                capabilities = selected,
-                error = selected.error,
-            )
-        }
-        _state.value
+    suspend fun refresh(clearDownloadError: Boolean = false): NanoModelState = mutex.withLock {
+        refreshLocked(clearDownloadError)
     }
 
-    suspend fun download(): NanoModelState {
-        if (_state.value.capabilities == null) refresh()
+    suspend fun download(): NanoModelState = mutex.withLock {
+        if (_state.value.capabilities == null) refreshLocked(clearDownloadError = true)
         val config = _state.value.activeConfig ?: stableConfig
         _state.update {
             it.copy(
@@ -92,14 +85,14 @@ class NanoModelManager(
             throw cancelled
         }
         if (failure == null && completed) {
-            val refreshed = refresh()
+            val refreshed = refreshLocked(clearDownloadError = true)
             _state.update { current ->
                 current.copy(
                     capabilities = refreshed.capabilities ?: current.capabilities,
                     downloading = false,
                     downloadedBytes = null,
                     totalBytes = null,
-                    error = refreshed.capabilities?.error,
+                    error = refreshed.error ?: refreshed.capabilities?.error,
                 )
             }
         } else {
@@ -112,11 +105,22 @@ class NanoModelManager(
                 )
             }
         }
-        return _state.value
+        _state.value
     }
 
     fun close() {
         backend.close()
+    }
+
+    private suspend fun refreshLocked(clearDownloadError: Boolean): NanoModelState {
+        val selected = probeAndSelect()
+        _state.update { current ->
+            current.copy(
+                capabilities = selected,
+                error = selected.error ?: if (clearDownloadError) null else current.error,
+            )
+        }
+        return _state.value
     }
 
     private suspend fun probeAndSelect(): NanoCapabilities {
@@ -126,8 +130,12 @@ class NanoModelManager(
         }
         val preview = probeSafely(previewConfig)
         return when {
-            preview.status == NanoFeatureStatus.AVAILABLE &&
-                (preview.functionCalling || stable.status != NanoFeatureStatus.AVAILABLE) -> preview
+            preview.status == NanoFeatureStatus.AVAILABLE && (
+                stable.status == NanoFeatureStatus.UNAVAILABLE ||
+                    (stable.status == NanoFeatureStatus.AVAILABLE &&
+                        !stable.functionCalling &&
+                        preview.functionCalling)
+                ) -> preview
 
             stable.status != NanoFeatureStatus.UNAVAILABLE -> stable
             preview.status != NanoFeatureStatus.UNAVAILABLE -> preview

@@ -20,8 +20,10 @@ import com.google.mlkit.genai.prompt.TextPart
 import com.google.mlkit.genai.prompt.generationConfig
 import com.google.mlkit.genai.prompt.modelConfig
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.channels.ProducerScope
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.buffer
 import kotlinx.coroutines.flow.channelFlow
 import kotlinx.coroutines.flow.flow
 
@@ -101,35 +103,25 @@ class MlKitNanoBackend : NanoBackend {
     override fun generate(
         config: NanoModelConfig,
         request: NanoGenerateRequest,
-    ): Flow<NanoStreamEvent> = channelFlow {
-        val model = clientFor(config)
-        val mlKitRequest = buildRequest(request)
-        val streamedCalls = mutableListOf<FunctionCall>()
-        val producer: ProducerScope<NanoStreamEvent> = this
-        val callback = object : StreamingCallback {
-            override fun onNewText(additionalText: String) {
-                if (additionalText.isNotEmpty()) {
-                    producer.trySend(NanoStreamEvent.TextDelta(additionalText))
-                }
-            }
-
-            override fun onNewThought(additionalThought: String) {
-                if (additionalThought.isNotEmpty()) {
-                    producer.trySend(NanoStreamEvent.ThoughtDelta(additionalThought))
-                }
-            }
-
-            override fun onNewFunctionCall(functionCall: FunctionCall) {
-                synchronized(streamedCalls) { streamedCalls += functionCall }
-            }
-        }
+    ): Flow<NanoStreamEvent> = callbackEventFlow { onText, onThought, onCall ->
         try {
-            val response = model.generateContent(mlKitRequest, callback)
-            val calls = response.candidates.firstOrNull()?.functionCalls.orEmpty()
-                .ifEmpty { synchronized(streamedCalls) { streamedCalls.toList() } }
-            if (calls.isNotEmpty()) {
-                send(NanoStreamEvent.ToolCalls(calls.map { it.toNanoCall() }))
+            val model = clientFor(config)
+            val mlKitRequest = buildRequest(request)
+            val callback = object : StreamingCallback {
+                override fun onNewText(additionalText: String) {
+                    if (additionalText.isNotEmpty()) onText(additionalText)
+                }
+
+                override fun onNewThought(additionalThought: String) {
+                    if (additionalThought.isNotEmpty()) onThought(additionalThought)
+                }
+
+                override fun onNewFunctionCall(functionCall: FunctionCall) {
+                    onCall(functionCall)
+                }
             }
+            val response = model.generateContent(mlKitRequest, callback)
+            response.candidates.firstOrNull()?.functionCalls.orEmpty().map { it.toNanoFunctionCall() }
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (error: Throwable) {
@@ -209,12 +201,6 @@ class MlKitNanoBackend : NanoBackend {
         return builder.build()
     }
 
-    private fun FunctionCall.toNanoCall(): NanoFunctionCall = NanoFunctionCall(
-        id = id,
-        name = name,
-        argumentsJson = MlKitToolSchemaMapper.toJsonArguments(arguments),
-    )
-
     private fun toNanoException(error: Throwable): NanoException {
         if (error is NanoException) return error
         if (error is GenAiException) {
@@ -237,4 +223,32 @@ class MlKitNanoBackend : NanoBackend {
             message = error.message ?: error::class.simpleName ?: "ML Kit GenAI error",
         )
     }
+}
+
+internal fun FunctionCall.toNanoFunctionCall(): NanoFunctionCall = NanoFunctionCall(
+    id = id,
+    name = name,
+    argumentsJson = MlKitToolSchemaMapper.toJsonArguments(arguments),
+)
+
+internal fun callbackEventFlow(
+    start: suspend (
+        onText: (String) -> Unit,
+        onThought: (String) -> Unit,
+        onCall: (FunctionCall) -> Unit,
+    ) -> List<NanoFunctionCall>,
+): Flow<NanoStreamEvent> {
+    return channelFlow {
+        val producer: ProducerScope<NanoStreamEvent> = this
+        val streamedCalls = mutableListOf<NanoFunctionCall>()
+        val finalCalls = start(
+            { text -> if (text.isNotEmpty()) producer.trySend(NanoStreamEvent.TextDelta(text)) },
+            { thought -> if (thought.isNotEmpty()) producer.trySend(NanoStreamEvent.ThoughtDelta(thought)) },
+            { call -> synchronized(streamedCalls) { streamedCalls += call.toNanoFunctionCall() } },
+        )
+        val calls = finalCalls.ifEmpty { synchronized(streamedCalls) { streamedCalls.toList() } }
+        if (calls.isNotEmpty()) {
+            send(NanoStreamEvent.ToolCalls(calls))
+        }
+    }.buffer(Channel.UNLIMITED)
 }

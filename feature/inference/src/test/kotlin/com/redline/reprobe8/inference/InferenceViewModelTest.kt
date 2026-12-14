@@ -7,7 +7,9 @@ import com.redline.reprobe8.llm.ContextTrimmer
 import com.redline.reprobe8.llm.FALLBACK_MODELS
 import com.redline.reprobe8.llm.GEMINI_NANO_MODEL_ID
 import com.redline.reprobe8.llm.LlmClientApi
+import com.redline.reprobe8.llm.LOCAL_LLM_PROVIDER_INFO
 import com.redline.reprobe8.llm.LlmModel
+import com.redline.reprobe8.llm.LlmProviderInfo
 import com.redline.reprobe8.llm.ModelLoadStatus
 import com.redline.reprobe8.llm.ServerStatus
 import java.io.IOException
@@ -426,9 +428,37 @@ class InferenceViewModelTest {
         )
     }
 
+    @Test
+    fun `explicit nano failure never exposes llama fallback models`() = runTest(testDispatcher) {
+        val client = FakeLlmClient().apply {
+            providerInfo = LlmProviderInfo(
+                id = "gemini-nano",
+                label = "Gemini Nano (AICore)",
+                activeModelId = GEMINI_NANO_MODEL_ID,
+                contextLimitTokens = 4096,
+                toolCallingSupported = true,
+            )
+            fetchError = IOException("aicore unavailable")
+        }
+        val viewModel = InferenceViewModel(client)
+
+        val initial = viewModel.uiState.value
+        assertEquals(listOf(GEMINI_NANO_MODEL_ID), initial.models.map { it.id })
+        assertEquals(GEMINI_NANO_MODEL_ID, initial.selectedModelId)
+        assertEquals("Gemini Nano (AICore)", initial.selectedModel.displayName)
+
+        advanceUntilIdle()
+        val after = viewModel.uiState.value
+        assertEquals(listOf(GEMINI_NANO_MODEL_ID), after.models.map { it.id })
+        assertEquals(1, client.fetchModelsCalls)
+        assertFalse(after.isRefreshingModels)
+    }
+
     private class FakeLlmClient : LlmClientApi {
+        override var providerInfo: LlmProviderInfo = LOCAL_LLM_PROVIDER_INFO
         var modelsResult: List<LlmModel> = FALLBACK_MODELS
         var fetchModelsCalls: Int = 0
+        var fetchError: Exception? = null
         val requests = mutableListOf<ChatRequest>()
         var streamFactory: (ChatRequest) -> Flow<ChatStreamEvent> = { flowOf() }
 
@@ -436,6 +466,7 @@ class InferenceViewModelTest {
         override suspend fun checkHealth(): ServerStatus = ServerStatus.ONLINE
         override suspend fun fetchModels(): List<LlmModel> {
             fetchModelsCalls += 1
+            fetchError?.let { throw it }
             return modelsResult
         }
 

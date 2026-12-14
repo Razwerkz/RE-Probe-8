@@ -206,7 +206,7 @@ fun ReProbeApp(isUnfolded: Boolean) {
                 scope.launch { nanoManager.download() }
             },
             onRefreshNano = {
-                scope.launch { nanoManager.refresh() }
+                scope.launch { nanoManager.refresh(clearDownloadError = true) }
             },
             tetherRunning = tetherState.running,
             tetherError = tetherState.error,

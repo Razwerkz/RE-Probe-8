@@ -22,6 +22,9 @@ class NanoModelManagerTest {
         val probeCalls = mutableListOf<NanoModelConfig>()
         val downloadFlows = mutableMapOf<NanoModelConfig, Flow<NanoDownloadEvent>>()
         val downloadCalls = mutableListOf<NanoModelConfig>()
+        var downloadFactory: ((NanoModelConfig, Int) -> Flow<NanoDownloadEvent>)? = null
+        var activeDownloads = 0
+        var maxConcurrentDownloads = 0
         var throwOnProbe: Exception? = null
         var closed = false
 
@@ -34,7 +37,10 @@ class NanoModelManagerTest {
 
         override fun download(config: NanoModelConfig): Flow<NanoDownloadEvent> {
             downloadCalls += config
-            return downloadFlows[config] ?: emptyFlow()
+            val callIndex = downloadCalls.size
+            return downloadFactory?.invoke(config, callIndex)
+                ?: downloadFlows[config]
+                ?: emptyFlow()
         }
 
         override suspend fun countTokens(config: NanoModelConfig, request: NanoGenerateRequest): Int = 0
@@ -231,5 +237,107 @@ class NanoModelManagerTest {
         val manager = NanoModelManager(backend)
         manager.close()
         assertTrue(backend.closed)
+    }
+
+    @Test
+    fun `downloadable stable is not replaced by available preview without function calling`() = runTest {
+        val backend = FakeNanoBackend().apply {
+            probeResults[stable] = caps(stable, NanoFeatureStatus.DOWNLOADABLE)
+            probeResults[preview] = caps(preview, NanoFeatureStatus.AVAILABLE, functionCalling = false)
+        }
+        val manager = NanoModelManager(backend)
+
+        val state = manager.refresh()
+
+        assertEquals(stable, state.capabilities?.config)
+        assertEquals(NanoFeatureStatus.DOWNLOADABLE, state.status)
+    }
+
+    @Test
+    fun `downloading stable is not replaced by available preview with function calling`() = runTest {
+        val backend = FakeNanoBackend().apply {
+            probeResults[stable] = caps(stable, NanoFeatureStatus.DOWNLOADING)
+            probeResults[preview] = caps(preview, NanoFeatureStatus.AVAILABLE, functionCalling = true)
+        }
+        val manager = NanoModelManager(backend)
+
+        val state = manager.refresh()
+
+        assertEquals(stable, state.capabilities?.config)
+        assertEquals(NanoFeatureStatus.DOWNLOADING, state.status)
+    }
+
+    @Test
+    fun `available stable without function calling keeps stable when preview also lacks it`() = runTest {
+        val backend = FakeNanoBackend().apply {
+            probeResults[stable] = caps(stable, NanoFeatureStatus.AVAILABLE, functionCalling = false)
+            probeResults[preview] = caps(preview, NanoFeatureStatus.AVAILABLE, functionCalling = false)
+        }
+        val manager = NanoModelManager(backend)
+
+        val state = manager.refresh()
+
+        assertEquals(stable, state.capabilities?.config)
+        assertFalse(state.toolCallingSupported)
+    }
+
+    @Test
+    fun `poll refresh preserves download failure until explicit refresh`() = runTest {
+        val backend = FakeNanoBackend().apply {
+            probeResults[stable] = caps(stable, NanoFeatureStatus.DOWNLOADABLE)
+            downloadFlows[stable] = flow {
+                emit(NanoDownloadEvent.Failed("network unavailable"))
+            }
+        }
+        val manager = NanoModelManager(backend)
+        manager.refresh()
+
+        val failed = manager.download()
+        assertEquals("network unavailable", failed.error)
+
+        backend.probeResults[stable] = caps(stable, NanoFeatureStatus.AVAILABLE)
+        val polled = manager.refresh()
+        assertEquals(NanoFeatureStatus.AVAILABLE, polled.status)
+        assertEquals("network unavailable", polled.error)
+
+        val cleared = manager.refresh(clearDownloadError = true)
+        assertEquals(NanoFeatureStatus.AVAILABLE, cleared.status)
+        assertNull(cleared.error)
+    }
+
+    @Test
+    fun `overlapping downloads are serialized`() = runTest {
+        val gate = CompletableDeferred<Unit>()
+        lateinit var backend: FakeNanoBackend
+        backend = FakeNanoBackend().apply {
+            probeResults[stable] = caps(stable, NanoFeatureStatus.DOWNLOADABLE)
+            downloadFactory = { _, index ->
+                flow {
+                    backend.activeDownloads += 1
+                    backend.maxConcurrentDownloads = maxOf(
+                        backend.maxConcurrentDownloads,
+                        backend.activeDownloads,
+                    )
+                    if (index == 1) gate.await()
+                    backend.activeDownloads -= 1
+                    emit(NanoDownloadEvent.Completed)
+                }
+            }
+        }
+        val manager = NanoModelManager(backend)
+        manager.refresh()
+
+        val first = launch { manager.download() }
+        runCurrent()
+        val second = launch { manager.download() }
+        runCurrent()
+        assertEquals(1, backend.downloadCalls.size)
+
+        gate.complete(Unit)
+        first.join()
+        second.join()
+
+        assertEquals(2, backend.downloadCalls.size)
+        assertEquals(1, backend.maxConcurrentDownloads)
     }
 }
