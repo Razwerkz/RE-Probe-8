@@ -55,6 +55,7 @@ dependencies {
     implementation(project(":feature:inference"))
     implementation(project(":feature:self-diag"))
     implementation(project(":feature:usb"))
+    implementation(project(":feature:hacking"))
 
     implementation(libs.androidx.core.ktx)
     implementation(libs.androidx.activity.compose)

@@ -1,5 +1,6 @@
 package com.redline.reprobe8
 
+import com.redline.reprobe8.hacking.HackingPlugin
 import com.redline.reprobe8.inference.InferencePlugin
 import com.redline.reprobe8.llm.ChatRequest
 import com.redline.reprobe8.llm.ChatStreamEvent
@@ -29,6 +30,7 @@ class AppShellContractTest {
         inferencePlugin = InferencePlugin(NoopLlmClient),
         selfDiagPlugin = SelfDiagPlugin(),
         usbPlugin = UsbPlugin(),
+        hackingPlugin = HackingPlugin(),
     )
 
     @Test
@@ -44,7 +46,7 @@ class AppShellContractTest {
         val plugins = plugins()
 
         val active = plugins.filter { it.status == PluginStatus.ACTIVE }.map { it.mode }
-        assertEquals(listOf(ProbeMode.USB, ProbeMode.SELF_DIAG, ProbeMode.INFERENCE), active)
+        assertEquals(listOf(ProbeMode.USB, ProbeMode.SELF_DIAG, ProbeMode.HACKING, ProbeMode.INFERENCE), active)
 
         val stubs = plugins.filter { it.status == PluginStatus.STUB }
         assertEquals(
@@ -52,7 +54,6 @@ class AppShellContractTest {
                 ProbeMode.NETWORK,
                 ProbeMode.BLUETOOTH,
                 ProbeMode.CAMERA,
-                ProbeMode.HACKING,
                 ProbeMode.RE,
             ),
             stubs.map { it.mode },
@@ -65,6 +66,11 @@ class AppShellContractTest {
         assertEquals(PluginStatus.ACTIVE, usb.status)
         assertTrue(usb.summary.contains("Host Descriptor Engine"))
         assertTrue(usb.requiredPermissions.isEmpty())
+
+        val hacking = plugins.first { it.mode == ProbeMode.HACKING }
+        assertEquals(PluginStatus.ACTIVE, hacking.status)
+        assertTrue(hacking.summary.contains("Decepticon") || hacking.summary.contains("Local Agent Kit"))
+        assertEquals(DeclaredPermissions.ALL, hacking.requiredPermissions)
 
         val inference = plugins.first { it.mode == ProbeMode.INFERENCE }
         assertTrue(inference.requiredPermissions.contains(DeclaredPermissions.USE_LOOPBACK_INTERFACE))

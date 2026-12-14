@@ -20,6 +20,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.LocalContext
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.redline.reprobe8.data.SettingsRepository
+import com.redline.reprobe8.hacking.HackingPlugin
 import com.redline.reprobe8.inference.InferencePlugin
 import com.redline.reprobe8.inference.InferencePromptRelay
 import com.redline.reprobe8.llm.DEFAULT_LLM_BASE_URL
@@ -75,6 +76,7 @@ fun ReProbeApp(isUnfolded: Boolean) {
             inferencePlugin = InferencePlugin(llmClient),
             selfDiagPlugin = SelfDiagPlugin(),
             usbPlugin = UsbPlugin(),
+            hackingPlugin = HackingPlugin(),
         )
     }
     val pluginsByMode = remember(plugins) { plugins.associateBy { it.mode } }

@@ -73,8 +73,6 @@ private const val BLUETOOTH_SCOPE =
     "BLE scanner with a 4-per-30s throttle guard and a GATT service explorer."
 private const val CAMERA_SCOPE =
     "PCB loupe, OCR/barcode capture, NV Low Light Boost, NIR emitter detector / UVC thermal feed, PWM/LED signal viewer."
-private const val HACKING_SCOPE =
-    "Human-approved active Layer 4-7/GATT/USB security checks with Qwen3.5-4B agentic tool calling."
 private const val RE_SCOPE =
     "Hex/binary/struct teardown workbench with an REA MCP bridge."
 
@@ -95,13 +93,14 @@ fun defaultPlugins(
     inferencePlugin: ProbePlugin,
     selfDiagPlugin: ProbePlugin,
     usbPlugin: ProbePlugin,
+    hackingPlugin: ProbePlugin,
 ): List<ProbePlugin> = listOf(
     usbPlugin,
     StubPlugin(ProbeMode.NETWORK, NETWORK_SCOPE),
     StubPlugin(ProbeMode.BLUETOOTH, BLUETOOTH_SCOPE),
     StubPlugin(ProbeMode.CAMERA, CAMERA_SCOPE),
     selfDiagPlugin,
-    StubPlugin(ProbeMode.HACKING, HACKING_SCOPE),
+    hackingPlugin,
     StubPlugin(ProbeMode.RE, RE_SCOPE),
     inferencePlugin,
 )
