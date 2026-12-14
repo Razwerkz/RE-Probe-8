@@ -7,6 +7,9 @@ import android.hardware.usb.UsbDeviceConnection
 import android.hardware.usb.UsbEndpoint
 import android.hardware.usb.UsbInterface
 import android.hardware.usb.UsbManager
+import android.hardware.usb.UsbRequest
+import java.nio.ByteBuffer
+import java.util.concurrent.TimeoutException
 import java.util.Locale
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -31,7 +34,7 @@ class UsbProbeEngine(private val context: Context) {
                 val (input, _) = bulkEndpoints(dataInterface)
                     ?: return@probe ProbeResult.Failure("No bulk endpoints on the CDC data interface.")
                 val communication = findInterface(device, 0x02)
-                if (!connection.claimInterface(dataInterface, false)) {
+                if (!claim(connection, dataInterface)) {
                     return@probe ProbeResult.Failure("Could not claim CDC data interface.")
                 }
                 try {
@@ -84,12 +87,12 @@ class UsbProbeEngine(private val context: Context) {
                     ?: return@probe ProbeResult.Failure("No HID interface (class 0x03) found.")
                 val input = interruptInEndpoint(hidInterface)
                     ?: return@probe ProbeResult.Failure("No interrupt IN endpoint on the HID interface.")
-                if (!connection.claimInterface(hidInterface, false)) {
+                if (!claim(connection, hidInterface)) {
                     return@probe ProbeResult.Failure("Could not claim HID interface.")
                 }
                 try {
                     val buffer = ByteArray(input.maxPacketSize.coerceAtLeast(8))
-                    val read = connection.bulkTransfer(input, buffer, buffer.size, timeoutMs)
+                    val read = transfer(connection, input, buffer, offset = 0, length = buffer.size, timeoutMs = timeoutMs)
                     if (read <= 0) {
                         ProbeResult.Failure("No HID input report received within ${timeoutMs}ms.")
                     } else {
@@ -122,7 +125,7 @@ class UsbProbeEngine(private val context: Context) {
                     ?: return@probe ProbeResult.Failure("No Mass Storage interface (class 0x08) found.")
                 val (input, output) = bulkEndpoints(storageInterface)
                     ?: return@probe ProbeResult.Failure("No bulk endpoints on the Mass Storage interface.")
-                if (!connection.claimInterface(storageInterface, false)) {
+                if (!claim(connection, storageInterface)) {
                     return@probe ProbeResult.Failure("Could not claim Mass Storage interface.")
                 }
                 try {
@@ -132,6 +135,7 @@ class UsbProbeEngine(private val context: Context) {
                         input,
                         output,
                         MassStorageProtocol.buildInquiryCbw(inquiryTag),
+                        expectedTag = inquiryTag,
                         dataLength = 36,
                         timeoutMs = timeoutMs,
                     ) ?: return@probe ProbeResult.Failure("INQUIRY transport failed.")
@@ -145,6 +149,7 @@ class UsbProbeEngine(private val context: Context) {
                         input,
                         output,
                         MassStorageProtocol.buildReadCapacityCbw(capacityTag),
+                        expectedTag = capacityTag,
                         dataLength = 8,
                         timeoutMs = timeoutMs,
                     ) ?: return@probe ProbeResult.Failure("READ CAPACITY transport failed.")
@@ -203,12 +208,12 @@ class UsbProbeEngine(private val context: Context) {
             if (!directionIn && payload.isEmpty()) {
                 return@probe ProbeResult.Failure("Raw OUT payload is empty.")
             }
-            if (!connection.claimInterface(usbInterface, false)) {
+            if (!claim(connection, usbInterface)) {
                 return@probe ProbeResult.Failure("Could not claim interface ${usbInterface.id}.")
             }
             try {
                 val buffer = if (directionIn) ByteArray(payload.size.coerceIn(1, 65_536)) else payload
-                val transferred = connection.bulkTransfer(endpoint, buffer, buffer.size, timeoutMs)
+                val transferred = transfer(connection, endpoint, buffer, offset = 0, length = buffer.size, timeoutMs = timeoutMs)
                 if (transferred < 0) {
                     ProbeResult.Failure("Raw transfer failed or timed out after ${timeoutMs}ms.")
                 } else if (directionIn) {
@@ -274,14 +279,69 @@ class UsbProbeEngine(private val context: Context) {
         input: UsbEndpoint,
         output: UsbEndpoint,
         cbw: ByteArray,
+        expectedTag: Int,
         dataLength: Int,
         timeoutMs: Int,
     ): Pair<ByteArray, MscCsw>? {
         if (connection.bulkTransfer(output, cbw, cbw.size, timeoutMs) != cbw.size) return null
         val data = readExactly(connection, input, dataLength, timeoutMs) ?: return null
         val cswBytes = readExactly(connection, input, 13, timeoutMs) ?: return null
-        val csw = runCatching { MassStorageProtocol.parseCsw(cswBytes) }.getOrNull() ?: return null
+        val csw = runCatching {
+            MassStorageProtocol.parseCsw(cswBytes, expectedTag = expectedTag)
+        }.getOrNull() ?: return null
         return data to csw
+    }
+
+    private fun claim(connection: UsbDeviceConnection, usbInterface: UsbInterface): Boolean =
+        connection.claimInterface(usbInterface, false) ||
+            connection.claimInterface(usbInterface, true)
+
+    private fun transfer(
+        connection: UsbDeviceConnection,
+        endpoint: UsbEndpoint,
+        buffer: ByteArray,
+        offset: Int,
+        length: Int,
+        timeoutMs: Int,
+    ): Int {
+        if (endpoint.type != UsbConstants.USB_ENDPOINT_XFER_INT) {
+            return connection.bulkTransfer(endpoint, buffer, offset, length, timeoutMs)
+        }
+        val request = UsbRequest()
+        return try {
+            if (!request.initialize(connection, endpoint)) return -1
+            val byteBuffer = if (endpoint.direction == UsbConstants.USB_DIR_IN) {
+                ByteBuffer.allocate(length)
+            } else {
+                ByteBuffer.wrap(buffer, offset, length)
+            }
+            if (!request.queue(byteBuffer)) return -1
+            val completed = try {
+                connection.requestWait(timeoutMs.toLong())
+            } catch (_: TimeoutException) {
+                return -1
+            }
+            if (completed !== request) return -1
+            if (endpoint.direction == UsbConstants.USB_DIR_IN) {
+                // Android sets the IN buffer position to the number of bytes transferred.
+                val received = byteBuffer.position().coerceIn(0, length)
+                if (received > 0) {
+                    byteBuffer.flip()
+                    byteBuffer.get(buffer, offset, received)
+                }
+                received
+            } else {
+                length
+            }
+        } catch (_: Exception) {
+            -1
+        } finally {
+            try {
+                request.close()
+            } catch (_: Exception) {
+                // Request cleanup is best-effort.
+            }
+        }
     }
 
     private fun readExactly(

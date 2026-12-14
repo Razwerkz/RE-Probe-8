@@ -40,15 +40,20 @@ object MassStorageProtocol {
     fun buildReadCapacityCbw(tag: Int, lun: Int = 0): ByteArray =
         buildCbw(tag = tag, transferLength = 8, lun = lun, cdb = READ_CAPACITY_CDB)
 
-    fun parseCsw(bytes: ByteArray): MscCsw {
-        require(bytes.size >= 13) { "CSW must be 13 bytes" }
+    fun parseCsw(bytes: ByteArray, expectedTag: Int? = null): MscCsw {
+        require(bytes.size >= 13) { "CSW must be at least 13 bytes" }
         val buffer = ByteBuffer.wrap(bytes, 0, 13).order(ByteOrder.LITTLE_ENDIAN)
-        return MscCsw(
+        val csw = MscCsw(
             signature = buffer.int,
             tag = buffer.int,
             residue = buffer.int,
             status = bytes[12].toInt() and 0xFF,
         )
+        require(csw.signature == CSW_SIGNATURE) { "Invalid CSW signature" }
+        if (expectedTag != null) {
+            require(csw.tag == expectedTag) { "CSW tag does not match CBW tag" }
+        }
+        return csw
     }
 
     fun parseInquiry(data: ByteArray): MscInquiry {

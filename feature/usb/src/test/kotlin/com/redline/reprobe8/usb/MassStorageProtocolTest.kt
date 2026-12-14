@@ -79,6 +79,20 @@ class MassStorageProtocolTest {
     }
 
     @Test
+    fun `rejects invalid csw signature or tag`() {
+        val badSignature = ByteArray(13)
+        littleEndian(badSignature, 0, 0x11111111)
+        littleEndian(badSignature, 4, 42)
+        assertTrue(runCatching { MassStorageProtocol.parseCsw(badSignature) }.isFailure)
+
+        val valid = ByteArray(13)
+        littleEndian(valid, 0, 0x53425355)
+        littleEndian(valid, 4, 42)
+        assertTrue(runCatching { MassStorageProtocol.parseCsw(valid, expectedTag = 99) }.isFailure)
+        assertTrue(runCatching { MassStorageProtocol.parseCsw(valid, expectedTag = 42) }.isSuccess)
+    }
+
+    @Test
     fun `rejects malformed csw and capacity`() {
         assertTrue(runCatching { MassStorageProtocol.parseCsw(ByteArray(4)) }.isFailure)
         assertTrue(runCatching { MassStorageProtocol.parseReadCapacity(ByteArray(4)) }.isFailure)
