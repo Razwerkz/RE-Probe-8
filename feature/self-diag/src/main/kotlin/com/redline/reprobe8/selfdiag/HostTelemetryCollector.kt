@@ -79,44 +79,83 @@ fun buildSelfDiagReport(telemetry: HostTelemetry): ProbeReport {
 
 private const val BYTES_PER_MB = 1024L * 1024L
 
+internal data class BatterySnapshot(
+    val voltageMv: Int?,
+    val currentUa: Int?,
+    val tempC: Double?,
+    val chargingState: String,
+    val powerSource: String,
+)
+
+internal data class MemorySnapshot(
+    val totalBytes: Long,
+    val availableBytes: Long,
+)
+
+internal fun degradedHostTelemetry(
+    collectedAtEpochMs: Long = System.currentTimeMillis(),
+): HostTelemetry = HostTelemetry(
+    batteryVoltageMv = null,
+    batteryCurrentUa = null,
+    batteryTempC = null,
+    chargingState = "UNKNOWN",
+    powerSource = "UNKNOWN",
+    totalRamBytes = 0L,
+    availableRamBytes = 0L,
+    thermalStatus = "UNKNOWN",
+    permissions = DeclaredPermissions.ALL.map { PermissionAudit(it, granted = false) },
+    collectedAtEpochMs = collectedAtEpochMs,
+)
+
+/**
+ * Runs each host telemetry source defensively so an OEM framework quirk in one
+ * API degrades that reading instead of crashing or stranding the Self-Diag screen.
+ */
+internal fun collectHostTelemetrySafely(
+    collectBattery: () -> BatterySnapshot,
+    collectMemory: () -> MemorySnapshot,
+    collectThermal: () -> String,
+    collectPermissions: () -> List<PermissionAudit>,
+    now: () -> Long = { System.currentTimeMillis() },
+): HostTelemetry {
+    val battery = runCatching(collectBattery)
+        .getOrElse { BatterySnapshot(null, null, null, "UNKNOWN", "UNKNOWN") }
+    val memory = runCatching(collectMemory)
+        .getOrElse { MemorySnapshot(0L, 0L) }
+    val thermal = runCatching(collectThermal).getOrDefault("UNKNOWN")
+    val permissions = runCatching(collectPermissions)
+        .getOrElse { DeclaredPermissions.ALL.map { PermissionAudit(it, granted = false) } }
+    return HostTelemetry(
+        batteryVoltageMv = battery.voltageMv,
+        batteryCurrentUa = battery.currentUa,
+        batteryTempC = battery.tempC,
+        chargingState = battery.chargingState,
+        powerSource = battery.powerSource,
+        totalRamBytes = memory.totalBytes,
+        availableRamBytes = memory.availableBytes,
+        thermalStatus = thermal,
+        permissions = permissions,
+        collectedAtEpochMs = now(),
+    )
+}
+
 class HostTelemetryCollector(private val context: Context) {
 
-    fun collect(): HostTelemetry {
-        val battery = collectBattery()
-        val memory = collectMemory()
-        val powerManager = context.getSystemService(Context.POWER_SERVICE) as? PowerManager
-        val thermal = thermalStatusLabel(powerManager?.currentThermalStatus ?: PowerManager.THERMAL_STATUS_NONE)
-        val permissions = DeclaredPermissions.ALL.map { permission ->
-            PermissionAudit(
-                permission = permission,
-                granted = context.checkSelfPermission(permission) == PackageManager.PERMISSION_GRANTED,
-            )
-        }
-        return HostTelemetry(
-            batteryVoltageMv = battery.voltageMv,
-            batteryCurrentUa = battery.currentUa,
-            batteryTempC = battery.tempC,
-            chargingState = battery.chargingState,
-            powerSource = battery.powerSource,
-            totalRamBytes = memory.totalBytes,
-            availableRamBytes = memory.availableBytes,
-            thermalStatus = thermal,
-            permissions = permissions,
-            collectedAtEpochMs = System.currentTimeMillis(),
-        )
-    }
-
-    private data class BatterySnapshot(
-        val voltageMv: Int?,
-        val currentUa: Int?,
-        val tempC: Double?,
-        val chargingState: String,
-        val powerSource: String,
-    )
-
-    private data class MemorySnapshot(
-        val totalBytes: Long,
-        val availableBytes: Long,
+    fun collect(): HostTelemetry = collectHostTelemetrySafely(
+        collectBattery = { collectBattery() },
+        collectMemory = { collectMemory() },
+        collectThermal = {
+            val powerManager = context.getSystemService(Context.POWER_SERVICE) as? PowerManager
+            thermalStatusLabel(powerManager?.currentThermalStatus ?: PowerManager.THERMAL_STATUS_NONE)
+        },
+        collectPermissions = {
+            DeclaredPermissions.ALL.map { permission ->
+                val granted = runCatching {
+                    context.checkSelfPermission(permission) == PackageManager.PERMISSION_GRANTED
+                }.getOrDefault(false)
+                PermissionAudit(permission = permission, granted = granted)
+            }
+        },
     )
 
     private fun collectBattery(): BatterySnapshot {

@@ -54,7 +54,9 @@ fun SelfDiagScreen(
         collector,
         refreshToken,
     ) {
-        value = withContext(Dispatchers.IO) { collector.collect() }
+        value = runCatching {
+            withContext(Dispatchers.IO) { collector.collect() }
+        }.getOrElse { degradedHostTelemetry() }
     }
     val report = remember(telemetry) { telemetry?.let(::buildSelfDiagReport) }
 

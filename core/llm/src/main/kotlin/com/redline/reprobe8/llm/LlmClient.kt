@@ -175,6 +175,9 @@ class LlmClient(
                 }
                 if (choice.finishReason != null) {
                     finishReason = choice.finishReason
+                    // finish_reason is terminal in OpenAI-compatible SSE; complete even if
+                    // the server omits [DONE] and keeps the connection open.
+                    complete()
                 }
             }
 

@@ -25,8 +25,8 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
-import com.redline.reprobe8.isValidLlmBaseUrl
 import com.redline.reprobe8.llm.DEFAULT_LLM_BASE_URL
+import com.redline.reprobe8.llmBaseUrlValidationError
 import com.redline.reprobe8.normalizeLlmBaseUrl
 import com.redline.reprobe8.plugin.theme.ReProbeColors
 
@@ -111,11 +111,11 @@ fun SettingsSheet(
                 Spacer(Modifier.weight(1f))
                 Button(
                     onClick = {
-                        val normalized = normalizeLlmBaseUrl(text)
-                        if (!isValidLlmBaseUrl(normalized)) {
-                            error = "Enter a valid http(s) URL with a host"
+                        val validationError = llmBaseUrlValidationError(text)
+                        if (validationError != null) {
+                            error = validationError
                         } else {
-                            onSave(normalized)
+                            onSave(normalizeLlmBaseUrl(text))
                         }
                     },
                 ) {

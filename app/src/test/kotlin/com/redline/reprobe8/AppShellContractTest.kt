@@ -17,6 +17,8 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.emptyFlow
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -89,11 +91,35 @@ class AppShellContractTest {
     @Test
     fun `base url validation accepts http and https urls with a host`() {
         assertTrue(isValidLlmBaseUrl("http://127.0.0.1:8080/v1"))
+        assertTrue(isValidLlmBaseUrl("http://localhost:8080/v1"))
+        assertTrue(isValidLlmBaseUrl("http://[::1]:8080/v1"))
         assertTrue(isValidLlmBaseUrl("https://localhost:8443/v1"))
+        assertTrue(isValidLlmBaseUrl("https://example.com/v1"))
         assertFalse(isValidLlmBaseUrl(""))
         assertFalse(isValidLlmBaseUrl("ftp://127.0.0.1/v1"))
         assertFalse(isValidLlmBaseUrl("not a url"))
         assertFalse(isValidLlmBaseUrl("http://"))
+    }
+
+    @Test
+    fun `base url validation rejects cleartext http for non loopback hosts`() {
+        assertFalse(isValidLlmBaseUrl("http://192.168.1.5:8080/v1"))
+        assertFalse(isValidLlmBaseUrl("http://example.com:8080/v1"))
+        assertFalse(isValidLlmBaseUrl("http://127.0.0.1.nip.io:8080/v1"))
+    }
+
+    @Test
+    fun `base url validation error explains cleartext restriction`() {
+        assertNull(llmBaseUrlValidationError("http://127.0.0.1:8080/v1"))
+        assertNull(llmBaseUrlValidationError("http://localhost:8080/v1"))
+        assertNull(llmBaseUrlValidationError("https://example.com/v1"))
+
+        val cleartextError = llmBaseUrlValidationError("http://192.168.1.5:8080/v1")
+        assertNotNull(cleartextError)
+        assertTrue(cleartextError!!.contains("127.0.0.1"))
+        assertTrue(cleartextError.contains("https://"))
+
+        assertNotNull(llmBaseUrlValidationError("not a url"))
     }
 
     private object NoopLlmClient : LlmClientApi {

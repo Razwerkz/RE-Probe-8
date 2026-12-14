@@ -1,9 +1,13 @@
 package com.redline.reprobe8.llm
 
 import java.io.IOException
+import java.net.InetAddress
+import java.net.ServerSocket
+import kotlin.concurrent.thread
 import kotlinx.coroutines.flow.take
 import kotlinx.coroutines.flow.toList
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.boolean
 import kotlinx.serialization.json.int
@@ -248,6 +252,92 @@ class LlmClientTest {
         assertTrue(isBelowRecommendedTokenFloor(64))
         assertFalse(isBelowRecommendedTokenFloor(512))
         assertFalse(isBelowRecommendedTokenFloor(1024))
+    }
+
+    @Test
+    fun `streamChat completes on finish_reason without done when server keeps sse open`() = runBlocking {
+        val serverSocket = ServerSocket(0, 1, InetAddress.getByName("127.0.0.1"))
+        thread(isDaemon = true, name = "hanging-sse-server") {
+            try {
+                serverSocket.accept().use { socket ->
+                    val input = socket.getInputStream()
+                    val header = StringBuilder()
+                    var tail = 0
+                    while (true) {
+                        val b = input.read()
+                        if (b < 0) break
+                        header.append(b.toChar())
+                        tail = (tail shl 8) or (b and 0xFF)
+                        if (tail == 0x0D0A0D0A) break
+                    }
+                    val contentLength = Regex("(?i)content-length:\\s*(\\d+)")
+                        .find(header.toString())
+                        ?.groupValues
+                        ?.get(1)
+                        ?.toIntOrNull() ?: 0
+                    var remaining = contentLength
+                    val buffer = ByteArray(4096)
+                    while (remaining > 0) {
+                        val read = input.read(buffer, 0, minOf(buffer.size, remaining))
+                        if (read < 0) break
+                        remaining -= read
+                    }
+                    val output = socket.getOutputStream()
+                    output.write(
+                        "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nTransfer-Encoding: chunked\r\n\r\n"
+                            .toByteArray(),
+                    )
+                    val event = (
+                        "data: {\"choices\":[{\"delta\":{\"reasoning_content\":\"thinking\"}}]}\n\n" +
+                            "data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"stop\"}]}\n\n"
+                        ).toByteArray()
+                    output.write("${Integer.toHexString(event.size)}\r\n".toByteArray())
+                    output.write(event)
+                    output.write("\r\n".toByteArray())
+                    output.flush()
+                    // Keep the SSE connection open with no [DONE] and no terminal chunk.
+                    Thread.sleep(5_000)
+                }
+            } catch (_: Exception) {
+                // Socket closed by test teardown.
+            }
+        }
+        val hangingClient = LlmClient(baseUrl = "http://127.0.0.1:${serverSocket.localPort}/v1")
+        try {
+            val events = withTimeout(2_000L) {
+                hangingClient.streamChat(
+                    ChatRequest(model = "Qwen3.5-2B-IQ4_NL", messages = listOf(ChatMessage.user("hi"))),
+                ).toList()
+            }
+            assertEquals(ChatStreamEvent.ReasoningDelta("thinking"), events.first())
+            val completed = events.filterIsInstance<ChatStreamEvent.Completed>().single()
+            assertEquals("stop", completed.finishReason)
+            assertTrue(completed.truncated)
+            assertEquals(1024, completed.suggestedMaxTokens)
+        } finally {
+            hangingClient.close()
+            serverSocket.close()
+        }
+    }
+
+    @Test
+    fun `streamChat surfaces malformed sse chunk as failure`() = runBlocking {
+        server.enqueue(
+            sseResponse(
+                "{not-json",
+                "[DONE]",
+            ),
+        )
+
+        try {
+            client.streamChat(
+                ChatRequest(model = "Qwen3.5-2B-IQ4_NL", messages = listOf(ChatMessage.user("hi"))),
+            ).toList()
+            fail("expected IOException for malformed SSE chunk")
+        } catch (e: IOException) {
+            assertNotNull(e.message)
+            assertTrue("message should mention malformed chunk: ${e.message}", e.message!!.contains("Malformed SSE chunk"))
+        }
     }
 
     @Test

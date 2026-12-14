@@ -44,9 +44,26 @@ fun isValidLlmBaseUrl(raw: String): Boolean {
     return try {
         val uri = URI(trimmed)
         val scheme = uri.scheme?.lowercase()
-        (scheme == "http" || scheme == "https") && !uri.host.isNullOrBlank()
+        val host = uri.host?.lowercase()?.removeSurrounding("[", "]")
+        if (host.isNullOrBlank()) return false
+        when (scheme) {
+            "https" -> true
+            // The network security config only permits cleartext for loopback hosts.
+            "http" -> host == "127.0.0.1" || host == "localhost" || host == "::1"
+            else -> false
+        }
     } catch (_: Exception) {
         false
+    }
+}
+
+fun llmBaseUrlValidationError(raw: String): String? {
+    val normalized = normalizeLlmBaseUrl(raw)
+    if (isValidLlmBaseUrl(normalized)) return null
+    return if (normalized.startsWith("http://", ignoreCase = true)) {
+        "Cleartext http:// is only allowed for 127.0.0.1, localhost or ::1 — use https:// for other hosts"
+    } else {
+        "Enter a valid http(s) URL with a host"
     }
 }
 

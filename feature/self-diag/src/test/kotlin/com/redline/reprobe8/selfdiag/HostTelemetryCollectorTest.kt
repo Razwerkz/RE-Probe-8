@@ -3,6 +3,7 @@ package com.redline.reprobe8.selfdiag
 import com.redline.reprobe8.plugin.DeclaredPermissions
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -102,5 +103,52 @@ class HostTelemetryCollectorTest {
         assertEquals("CRITICAL", HostTelemetryCollector.thermalStatusLabel(4))
         assertEquals("EMERGENCY", HostTelemetryCollector.thermalStatusLabel(5))
         assertEquals("SHUTDOWN", HostTelemetryCollector.thermalStatusLabel(6))
+    }
+
+    @Test
+    fun `collectHostTelemetrySafely degrades gracefully when all host APIs throw`() {
+        val telemetry = collectHostTelemetrySafely(
+            collectBattery = { throw IllegalStateException("battery failed") },
+            collectMemory = { throw SecurityException("memory failed") },
+            collectThermal = { throw RuntimeException("thermal failed") },
+            collectPermissions = { throw RuntimeException("permissions failed") },
+            now = { 1234L },
+        )
+
+        assertNull(telemetry.batteryVoltageMv)
+        assertNull(telemetry.batteryCurrentUa)
+        assertNull(telemetry.batteryTempC)
+        assertEquals("UNKNOWN", telemetry.chargingState)
+        assertEquals("UNKNOWN", telemetry.powerSource)
+        assertEquals(0L, telemetry.totalRamBytes)
+        assertEquals(0L, telemetry.availableRamBytes)
+        assertEquals("UNKNOWN", telemetry.thermalStatus)
+        assertEquals(DeclaredPermissions.ALL.size, telemetry.permissions.size)
+        assertTrue(telemetry.permissions.none { it.granted })
+        assertEquals(1234L, telemetry.collectedAtEpochMs)
+
+        val report = buildSelfDiagReport(telemetry)
+        assertEquals("SELF_DIAG", report.mode)
+        assertEquals("UNKNOWN", report.metrics["power.thermal_status"])
+    }
+
+    @Test
+    fun `collectHostTelemetrySafely keeps healthy sources when one source throws`() {
+        val telemetry = collectHostTelemetrySafely(
+            collectBattery = { BatterySnapshot(4200, -500000, 30.0, "DISCHARGING", "BATTERY") },
+            collectMemory = { throw SecurityException("memory failed") },
+            collectThermal = { "LIGHT" },
+            collectPermissions = { listOf(PermissionAudit(DeclaredPermissions.CAMERA, true)) },
+            now = { 99L },
+        )
+
+        assertEquals(4200, telemetry.batteryVoltageMv)
+        assertEquals(-500000, telemetry.batteryCurrentUa)
+        assertEquals(30.0, telemetry.batteryTempC!!, 0.001)
+        assertEquals("DISCHARGING", telemetry.chargingState)
+        assertEquals(0L, telemetry.totalRamBytes)
+        assertEquals("LIGHT", telemetry.thermalStatus)
+        assertEquals(listOf(PermissionAudit(DeclaredPermissions.CAMERA, true)), telemetry.permissions)
+        assertEquals(99L, telemetry.collectedAtEpochMs)
     }
 }
