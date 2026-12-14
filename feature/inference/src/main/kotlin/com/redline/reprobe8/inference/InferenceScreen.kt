@@ -1,0 +1,627 @@
+package com.redline.reprobe8.inference
+
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material3.Button
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.viewmodel.compose.viewModel
+import com.redline.reprobe8.llm.DEFAULT_MAX_TOKENS
+import com.redline.reprobe8.llm.LlmClientApi
+import com.redline.reprobe8.llm.LlmModel
+import com.redline.reprobe8.llm.ModelLoadStatus
+import com.redline.reprobe8.plugin.theme.ReProbeColors
+import kotlin.math.roundToInt
+
+@Composable
+fun InferenceScreen(
+    client: LlmClientApi,
+    initialPrompt: String? = null,
+    onPromptConsumed: () -> Unit = {},
+    onSendToInference: (String) -> Unit = {},
+    viewModel: InferenceViewModel = viewModel(
+        key = "inference-${client.hashCode()}",
+        factory = InferenceViewModel.factory(client),
+    ),
+) {
+    val state by viewModel.uiState.collectAsStateWithLifecycle()
+
+    LaunchedEffect(initialPrompt) {
+        if (!initialPrompt.isNullOrBlank()) {
+            viewModel.consumeInitialPrompt(initialPrompt)
+            onPromptConsumed()
+        }
+    }
+
+    val listState = rememberLazyListState()
+    val lastMessage = state.messages.lastOrNull()
+    LaunchedEffect(state.messages.size, lastMessage?.content?.length, lastMessage?.reasoning?.length) {
+        if (state.messages.isNotEmpty()) {
+            listState.scrollToItem(state.messages.lastIndex)
+        }
+    }
+
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(ReProbeColors.Charcoal)
+            .imePadding(),
+    ) {
+        InferenceControls(
+            state = state,
+            onSelectModel = viewModel::selectModel,
+            onRefreshModels = viewModel::refreshModels,
+            onSelectMaxTokens = viewModel::selectMaxTokens,
+        )
+
+        Box(modifier = Modifier.weight(1f)) {
+            if (state.messages.isEmpty()) {
+                EmptyChatState(state = state)
+            } else {
+                LazyColumn(
+                    state = listState,
+                    modifier = Modifier.fillMaxSize(),
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 12.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    items(state.messages, key = { it.id }) { message ->
+                        MessageBubble(
+                            message = message,
+                            isStreaming = state.isStreaming && message.id == lastMessage?.id,
+                            loadingModelId = if (message.id == lastMessage?.id) state.loadingModelId else null,
+                            onRetryTruncated = { viewModel.retryTruncated() },
+                        )
+                    }
+                }
+            }
+        }
+
+        Composer(
+            input = state.input,
+            isStreaming = state.isStreaming,
+            onInputChange = viewModel::updateInput,
+            onSend = { viewModel.sendMessage() },
+        )
+    }
+}
+
+@Composable
+private fun InferenceControls(
+    state: InferenceUiState,
+    onSelectModel: (String) -> Unit,
+    onRefreshModels: () -> Unit,
+    onSelectMaxTokens: (Int) -> Unit,
+) {
+    Surface(
+        modifier = Modifier.fillMaxWidth(),
+        color = ReProbeColors.Steel,
+        contentColor = ReProbeColors.TextPrimary,
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 12.dp, vertical = 10.dp),
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                ModelPicker(
+                    state = state,
+                    onSelectModel = onSelectModel,
+                    modifier = Modifier.weight(1f),
+                )
+                Spacer(Modifier.width(6.dp))
+                TextButton(
+                    onClick = onRefreshModels,
+                    enabled = !state.isRefreshingModels,
+                ) {
+                    Text(
+                        text = if (state.isRefreshingModels) "SYNC" else "REFRESH",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = ReProbeColors.TextSecondary,
+                    )
+                }
+            }
+
+            Spacer(Modifier.height(8.dp))
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    text = "MAX_TOKENS",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = ReProbeColors.TextSecondary,
+                )
+                Spacer(Modifier.width(8.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    MAX_TOKEN_OPTIONS.forEach { option ->
+                        TokenOption(
+                            value = option,
+                            selected = state.maxTokens == option,
+                            onClick = { onSelectMaxTokens(option) },
+                        )
+                    }
+                }
+            }
+
+            if (state.showTokenFloorWarning) {
+                Spacer(Modifier.height(6.dp))
+                Text(
+                    text = "⚠ LOW TOKEN BUDGET — reasoning models may return an empty reply below 512 tokens.",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = ReProbeColors.Warning,
+                )
+            }
+
+            Spacer(Modifier.height(8.dp))
+
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    text = "CONTEXT",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = ReProbeColors.TextSecondary,
+                )
+                Spacer(Modifier.width(8.dp))
+                Text(
+                    text = state.contextUsageLabel,
+                    style = MaterialTheme.typography.labelMedium,
+                    color = ReProbeColors.TextPrimary,
+                )
+                Spacer(Modifier.weight(1f))
+                Text(
+                    text = "${(state.contextUsageFraction * 100).roundToInt()}%",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = ReProbeColors.TextSecondary,
+                )
+            }
+            Spacer(Modifier.height(4.dp))
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(4.dp)
+                    .background(ReProbeColors.Border, RoundedCornerShape(2.dp)),
+            ) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth(state.contextUsageFraction.coerceIn(0f, 1f))
+                        .height(4.dp)
+                        .background(
+                            if (state.contextUsageFraction > 0.85f) ReProbeColors.Warning else ReProbeColors.Crimson,
+                            RoundedCornerShape(2.dp),
+                        ),
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun ModelPicker(
+    state: InferenceUiState,
+    onSelectModel: (String) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    var expanded by remember { mutableStateOf(false) }
+    val selected = state.selectedModel
+
+    Box(modifier = modifier) {
+        OutlinedButton(
+            onClick = { expanded = true },
+            modifier = Modifier.fillMaxWidth(),
+            border = BorderStroke(1.dp, ReProbeColors.Border),
+            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        text = selected.id,
+                        style = MaterialTheme.typography.labelMedium,
+                        color = ReProbeColors.TextPrimary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false),
+                    )
+                    Spacer(Modifier.width(6.dp))
+                    ModelStatusBadge(selected.status)
+                }
+                Spacer(Modifier.height(2.dp))
+                Text(
+                    text = "${selected.contextLabel} context · ${selected.id.take(18)}…",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = ReProbeColors.TextSecondary,
+                    maxLines = 1,
+                )
+            }
+            Spacer(Modifier.width(6.dp))
+            Text(
+                text = "▾",
+                style = MaterialTheme.typography.labelMedium,
+                color = ReProbeColors.TextSecondary,
+            )
+        }
+        DropdownMenu(
+            expanded = expanded,
+            onDismissRequest = { expanded = false },
+            modifier = Modifier.background(ReProbeColors.Steel),
+        ) {
+            state.models.forEach { model ->
+                DropdownMenuItem(
+                    text = {
+                        Column {
+                            Text(
+                                text = model.id,
+                                style = MaterialTheme.typography.labelMedium,
+                                color = ReProbeColors.TextPrimary,
+                            )
+                            Spacer(Modifier.height(3.dp))
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                ModelStatusBadge(model.status)
+                                Spacer(Modifier.width(6.dp))
+                                Text(
+                                    text = "${model.contextLabel} context",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = ReProbeColors.TextSecondary,
+                                )
+                            }
+                        }
+                    },
+                    onClick = {
+                        onSelectModel(model.id)
+                        expanded = false
+                    },
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun ModelStatusBadge(status: ModelLoadStatus) {
+    val label: String
+    val color: Color
+    when (status) {
+        ModelLoadStatus.LOADED -> {
+            label = "LOADED"
+            color = ReProbeColors.Online
+        }
+        ModelLoadStatus.SLEEPING -> {
+            label = "SLEEPING"
+            color = ReProbeColors.Warning
+        }
+        ModelLoadStatus.UNLOADED -> {
+            label = "UNLOADED"
+            color = ReProbeColors.TextSecondary
+        }
+        ModelLoadStatus.UNKNOWN -> {
+            label = "UNKNOWN"
+            color = ReProbeColors.TextSecondary
+        }
+    }
+    Surface(
+        shape = RoundedCornerShape(3.dp),
+        color = ReProbeColors.Charcoal,
+        border = BorderStroke(1.dp, color.copy(alpha = 0.5f)),
+    ) {
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelSmall,
+            color = color,
+            fontSize = 9.sp,
+            modifier = Modifier.padding(horizontal = 5.dp, vertical = 2.dp),
+        )
+    }
+}
+
+@Composable
+private fun TokenOption(
+    value: Int,
+    selected: Boolean,
+    onClick: () -> Unit,
+) {
+    Surface(
+        shape = RoundedCornerShape(5.dp),
+        color = if (selected) ReProbeColors.Crimson else ReProbeColors.Charcoal,
+        border = BorderStroke(1.dp, if (selected) ReProbeColors.Crimson else ReProbeColors.Border),
+        modifier = Modifier.clickable(onClick = onClick),
+    ) {
+        Text(
+            text = value.toString(),
+            style = MaterialTheme.typography.labelSmall,
+            color = if (selected) Color.White else ReProbeColors.TextSecondary,
+            modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp),
+        )
+    }
+}
+
+@Composable
+private fun EmptyChatState(state: InferenceUiState) {
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .padding(20.dp),
+    ) {
+        Text(
+            text = "LOCAL INFERENCE READY",
+            style = MaterialTheme.typography.labelSmall,
+            color = ReProbeColors.Crimson,
+        )
+        Spacer(Modifier.height(8.dp))
+        Text(
+            text = "Model: ${state.selectedModelId}",
+            style = MaterialTheme.typography.labelMedium,
+            color = ReProbeColors.TextPrimary,
+        )
+        Spacer(Modifier.height(6.dp))
+        Text(
+            text = "Ask the on-device llama.cpp server for hardware diagnostics, snapshot analysis or reverse-engineering notes. The server runs inside Termux; RE Probe 8 only talks to its local HTTP endpoint.",
+            style = MaterialTheme.typography.bodyMedium,
+            color = ReProbeColors.TextSecondary,
+        )
+    }
+}
+
+@Composable
+private fun MessageBubble(
+    message: ChatUiMessage,
+    isStreaming: Boolean,
+    loadingModelId: String?,
+    onRetryTruncated: () -> Unit,
+) {
+    val isUser = message.role == ChatRole.USER
+    Box(
+        modifier = Modifier.fillMaxWidth(),
+        contentAlignment = if (isUser) Alignment.CenterEnd else Alignment.CenterStart,
+    ) {
+        Surface(
+            modifier = Modifier.fillMaxWidth(if (isUser) 0.88f else 0.96f),
+            shape = RoundedCornerShape(10.dp),
+            color = if (isUser) ReProbeColors.CrimsonDim.copy(alpha = 0.55f) else ReProbeColors.Steel,
+            border = BorderStroke(
+                1.dp,
+                if (isUser) ReProbeColors.Crimson.copy(alpha = 0.5f) else ReProbeColors.Border,
+            ),
+        ) {
+            Column(modifier = Modifier.padding(11.dp)) {
+                if (isUser) {
+                    Text(
+                        text = message.content,
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = ReProbeColors.TextPrimary,
+                    )
+                    return@Column
+                }
+
+                if (loadingModelId != null) {
+                    Text(
+                        text = "Loading $loadingModelId...",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = ReProbeColors.Warning,
+                    )
+                }
+
+                if (message.reasoning.isNotEmpty()) {
+                    Spacer(Modifier.height(if (loadingModelId != null) 8.dp else 0.dp))
+                    ThinkingBlock(
+                        reasoning = message.reasoning,
+                        streaming = isStreaming && message.content.isEmpty(),
+                    )
+                }
+
+                if (message.content.isNotEmpty()) {
+                    if (message.reasoning.isNotEmpty()) Spacer(Modifier.height(8.dp))
+                    Text(
+                        text = message.content + if (isStreaming) "▌" else "",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = ReProbeColors.TextPrimary,
+                    )
+                } else if (isStreaming && message.reasoning.isEmpty() && loadingModelId == null) {
+                    Text(
+                        text = "▌",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = ReProbeColors.Crimson,
+                    )
+                }
+
+                if (message.truncated) {
+                    Spacer(Modifier.height(8.dp))
+                    TruncationBanner(
+                        suggestedMaxTokens = message.suggestedMaxTokens ?: DEFAULT_MAX_TOKENS,
+                        onRetry = onRetryTruncated,
+                    )
+                }
+
+                if (message.error != null) {
+                    Spacer(Modifier.height(6.dp))
+                    Text(
+                        text = "ERROR // ${message.error}",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = ReProbeColors.Danger,
+                    )
+                }
+
+                if (
+                    !isStreaming &&
+                    loadingModelId == null &&
+                    message.error == null &&
+                    !message.truncated &&
+                    message.content.isEmpty() &&
+                    message.reasoning.isEmpty()
+                ) {
+                    Text(
+                        text = "No content returned.",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = ReProbeColors.TextSecondary,
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ThinkingBlock(
+    reasoning: String,
+    streaming: Boolean,
+) {
+    var expanded by rememberSaveable { mutableStateOf(true) }
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .border(1.dp, ReProbeColors.Border, RoundedCornerShape(6.dp))
+            .background(ReProbeColors.Charcoal, RoundedCornerShape(6.dp)),
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clickable { expanded = !expanded }
+                .padding(horizontal = 9.dp, vertical = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                text = if (streaming) "THINKING…" else "THINKING",
+                style = MaterialTheme.typography.labelSmall,
+                color = ReProbeColors.Crimson,
+            )
+            Spacer(Modifier.weight(1f))
+            Text(
+                text = if (expanded) "▾" else "▸",
+                style = MaterialTheme.typography.labelSmall,
+                color = ReProbeColors.TextSecondary,
+            )
+        }
+        if (expanded) {
+            Text(
+                text = reasoning,
+                style = MaterialTheme.typography.labelSmall.copy(
+                    fontFamily = FontFamily.Monospace,
+                    lineHeight = 16.sp,
+                ),
+                color = ReProbeColors.TextSecondary,
+                modifier = Modifier.padding(start = 9.dp, end = 9.dp, bottom = 9.dp),
+            )
+        }
+    }
+}
+
+@Composable
+private fun TruncationBanner(
+    suggestedMaxTokens: Int,
+    onRetry: () -> Unit,
+) {
+    Surface(
+        shape = RoundedCornerShape(6.dp),
+        color = ReProbeColors.Charcoal,
+        border = BorderStroke(1.dp, ReProbeColors.Warning.copy(alpha = 0.6f)),
+    ) {
+        Column(modifier = Modifier.padding(9.dp)) {
+            Text(
+                text = "TRUNCATION WARNING // The model spent its token budget on reasoning and returned no content.",
+                style = MaterialTheme.typography.labelSmall,
+                color = ReProbeColors.Warning,
+            )
+            Spacer(Modifier.height(7.dp))
+            Button(
+                onClick = onRetry,
+                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+            ) {
+                Text(
+                    text = "RETRY AT $suggestedMaxTokens",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = Color.White,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun Composer(
+    input: String,
+    isStreaming: Boolean,
+    onInputChange: (String) -> Unit,
+    onSend: () -> Unit,
+) {
+    Surface(
+        modifier = Modifier.fillMaxWidth(),
+        color = ReProbeColors.Steel,
+        contentColor = ReProbeColors.TextPrimary,
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 10.dp, vertical = 8.dp),
+            verticalAlignment = Alignment.Bottom,
+        ) {
+            OutlinedTextField(
+                value = input,
+                onValueChange = onInputChange,
+                modifier = Modifier.weight(1f),
+                placeholder = {
+                    Text(
+                        text = "Ask the local model…",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = ReProbeColors.TextSecondary,
+                    )
+                },
+                textStyle = MaterialTheme.typography.bodyMedium,
+                maxLines = 4,
+                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
+                keyboardActions = KeyboardActions(onSend = { onSend() }),
+            )
+            Spacer(Modifier.width(8.dp))
+            Button(
+                onClick = onSend,
+                enabled = !isStreaming && input.isNotBlank(),
+                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 12.dp),
+            ) {
+                Text(
+                    text = if (isStreaming) "WAIT" else "SEND",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = Color.White,
+                )
+            }
+        }
+    }
+}

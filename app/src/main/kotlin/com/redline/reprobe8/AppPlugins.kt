@@ -114,21 +114,24 @@ class PendingActivePlugin(
     }
 }
 
-fun defaultPlugins(): List<ProbePlugin> = listOf(
-    StubPlugin(ProbeMode.USB, USB_SCOPE),
-    StubPlugin(ProbeMode.NETWORK, NETWORK_SCOPE),
-    StubPlugin(ProbeMode.BLUETOOTH, BLUETOOTH_SCOPE),
-    StubPlugin(ProbeMode.CAMERA, CAMERA_SCOPE),
-    PendingActivePlugin(
-        mode = ProbeMode.SELF_DIAG,
-        summary = "Hardware readiness: battery, memory, thermal state and permission audit.",
-        requiredPermissions = DECLARED_APP_PERMISSIONS,
-    ),
-    StubPlugin(ProbeMode.HACKING, HACKING_SCOPE),
-    StubPlugin(ProbeMode.RE, RE_SCOPE),
-    PendingActivePlugin(
+fun defaultPlugins(
+    inferencePlugin: ProbePlugin = PendingActivePlugin(
         mode = ProbeMode.INFERENCE,
         summary = "Local LLM cockpit: streaming chat, reasoning traces, model picker and context control.",
         requiredPermissions = listOf(PERMISSION_INTERNET, PERMISSION_USE_LOOPBACK_INTERFACE),
     ),
+    selfDiagPlugin: ProbePlugin = PendingActivePlugin(
+        mode = ProbeMode.SELF_DIAG,
+        summary = "Hardware readiness: battery, memory, thermal state and permission audit.",
+        requiredPermissions = DECLARED_APP_PERMISSIONS,
+    ),
+): List<ProbePlugin> = listOf(
+    StubPlugin(ProbeMode.USB, USB_SCOPE),
+    StubPlugin(ProbeMode.NETWORK, NETWORK_SCOPE),
+    StubPlugin(ProbeMode.BLUETOOTH, BLUETOOTH_SCOPE),
+    StubPlugin(ProbeMode.CAMERA, CAMERA_SCOPE),
+    selfDiagPlugin,
+    StubPlugin(ProbeMode.HACKING, HACKING_SCOPE),
+    StubPlugin(ProbeMode.RE, RE_SCOPE),
+    inferencePlugin,
 )

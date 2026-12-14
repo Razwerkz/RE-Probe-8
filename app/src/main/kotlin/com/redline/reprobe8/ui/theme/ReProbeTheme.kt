@@ -9,20 +9,7 @@ import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.sp
-
-object ReProbeColors {
-    val Charcoal = Color(0xFF0E0F12)
-    val Steel = Color(0xFF181A20)
-    val SteelRaised = Color(0xFF22252D)
-    val Crimson = Color(0xFFD9232E)
-    val CrimsonDim = Color(0xFF8E1820)
-    val TextPrimary = Color(0xFFE6E8EC)
-    val TextSecondary = Color(0xFF9AA0AA)
-    val Border = Color(0xFF2B2F38)
-    val Online = Color(0xFF34D399)
-    val Warning = Color(0xFFF59E0B)
-    val Danger = Color(0xFFEF4444)
-}
+import com.redline.reprobe8.plugin.theme.ReProbeColors
 
 private val ReProbeDarkColorScheme = darkColorScheme(
     primary = ReProbeColors.Crimson,

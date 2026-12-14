@@ -46,7 +46,7 @@ import com.redline.reprobe8.plugin.ProbePlugin
 import com.redline.reprobe8.plugin.SafetyMode
 import com.redline.reprobe8.safetyModeLabel
 import com.redline.reprobe8.llmStatusBanner
-import com.redline.reprobe8.ui.theme.ReProbeColors
+import com.redline.reprobe8.plugin.theme.ReProbeColors
 
 @Composable
 fun HomeGridScreen(

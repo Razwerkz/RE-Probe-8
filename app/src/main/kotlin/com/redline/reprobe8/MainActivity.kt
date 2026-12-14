@@ -20,6 +20,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.LocalContext
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.redline.reprobe8.data.SettingsRepository
+import com.redline.reprobe8.inference.InferencePlugin
+import com.redline.reprobe8.inference.InferencePromptRelay
 import com.redline.reprobe8.llm.DEFAULT_LLM_BASE_URL
 import com.redline.reprobe8.llm.LlmClient
 import com.redline.reprobe8.llm.ServerStatus
@@ -66,14 +68,17 @@ fun ReProbeApp(isUnfolded: Boolean) {
         initialValue = ServerStatus.OFFLINE,
     )
 
-    val plugins = remember { defaultPlugins() }
+    val plugins = remember(llmClient) {
+        defaultPlugins(inferencePlugin = InferencePlugin(llmClient))
+    }
     val pluginsByMode = remember(plugins) { plugins.associateBy { it.mode } }
     var selectedModeName by rememberSaveable { mutableStateOf<String?>(null) }
     var showSettings by rememberSaveable { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
 
     val selectedPlugin = selectedModeName?.let { pluginsByMode[ProbeMode.valueOf(it)] }
-    val sendToInference: (String) -> Unit = { _ ->
+    val sendToInference: (String) -> Unit = { prompt ->
+        InferencePromptRelay.submit(prompt)
         selectedModeName = ProbeMode.INFERENCE.name
     }
 

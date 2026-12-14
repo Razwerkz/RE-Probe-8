@@ -28,7 +28,7 @@ import androidx.compose.ui.unit.dp
 import com.redline.reprobe8.isValidLlmBaseUrl
 import com.redline.reprobe8.llm.DEFAULT_LLM_BASE_URL
 import com.redline.reprobe8.normalizeLlmBaseUrl
-import com.redline.reprobe8.ui.theme.ReProbeColors
+import com.redline.reprobe8.plugin.theme.ReProbeColors
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
