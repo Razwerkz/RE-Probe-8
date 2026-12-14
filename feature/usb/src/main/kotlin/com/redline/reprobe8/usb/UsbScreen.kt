@@ -1,9 +1,11 @@
 package com.redline.reprobe8.usb
 
+import android.app.PendingIntent
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
+import android.hardware.usb.UsbDevice
 import android.hardware.usb.UsbManager
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
@@ -14,12 +16,15 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -31,6 +36,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -44,16 +50,26 @@ import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
 import com.redline.reprobe8.plugin.theme.ReProbeColors
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+
+private const val ACTION_USB_PERMISSION = "com.redline.reprobe8.USB_PERMISSION"
 
 @Composable
 fun UsbScreen(modifier: Modifier = Modifier) {
     val context = LocalContext.current.applicationContext
     val collector = remember(context) { UsbHostCollector(context) }
+    val engine = remember(context) { UsbProbeEngine(context) }
+    val usbManager = remember(context) {
+        context.getSystemService(Context.USB_SERVICE) as? UsbManager
+    }
+    val scope = rememberCoroutineScope()
     var refreshToken by remember { mutableIntStateOf(0) }
     var snapshot by remember { mutableStateOf<UsbHostSnapshot?>(null) }
     var scanError by remember { mutableStateOf<String?>(null) }
     var isScanning by remember { mutableStateOf(true) }
+    var isProbing by remember { mutableStateOf(false) }
+    var probeResult by remember { mutableStateOf<UsbProbeEngine.ProbeResult?>(null) }
 
     LaunchedEffect(collector, refreshToken) {
         isScanning = true
@@ -73,6 +89,7 @@ fun UsbScreen(modifier: Modifier = Modifier) {
         val filter = IntentFilter().apply {
             addAction(UsbManager.ACTION_USB_DEVICE_ATTACHED)
             addAction(UsbManager.ACTION_USB_DEVICE_DETACHED)
+            addAction(ACTION_USB_PERMISSION)
         }
         ContextCompat.registerReceiver(context, receiver, filter, ContextCompat.RECEIVER_EXPORTED)
         onDispose {
@@ -81,6 +98,36 @@ fun UsbScreen(modifier: Modifier = Modifier) {
             } catch (_: IllegalArgumentException) {
                 // Receiver was already unregistered by the system.
             }
+        }
+    }
+
+    fun findUsbDevice(deviceId: Int): UsbDevice? =
+        usbManager?.deviceList?.values?.firstOrNull { it.deviceId == deviceId }
+
+    fun requestPermission(deviceId: Int) {
+        val device = findUsbDevice(deviceId) ?: return
+        val intent = Intent(ACTION_USB_PERMISSION).setPackage(context.packageName)
+        val pendingIntent = PendingIntent.getBroadcast(
+            context,
+            deviceId,
+            intent,
+            PendingIntent.FLAG_MUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
+        )
+        usbManager?.requestPermission(device, pendingIntent)
+    }
+
+    fun runProbe(deviceId: Int, probe: suspend (UsbDevice) -> UsbProbeEngine.ProbeResult) {
+        if (isProbing) return
+        val device = findUsbDevice(deviceId)
+        if (device == null) {
+            probeResult = UsbProbeEngine.ProbeResult.Failure("USB device is no longer attached.")
+            return
+        }
+        isProbing = true
+        scope.launch {
+            probeResult = probe(device)
+            isProbing = false
+            refreshToken += 1
         }
     }
 
@@ -129,7 +176,7 @@ fun UsbScreen(modifier: Modifier = Modifier) {
                 color = if (current?.hostSupported == true) ReProbeColors.Online else ReProbeColors.Warning,
             )
             StatusPill(
-                text = "PASSIVE ONLY / READ-ONLY",
+                text = "MANUAL / READ-ONLY PROBES",
                 color = ReProbeColors.Crimson,
             )
             Spacer(Modifier.weight(1f))
@@ -175,7 +222,20 @@ fun UsbScreen(modifier: Modifier = Modifier) {
             current.devices.isEmpty() -> EmptyUsbState(hostSupported = current.hostSupported)
 
             else -> current.devices.forEach { device ->
-                UsbDeviceCard(device = device)
+                UsbDeviceCard(
+                    device = device,
+                    isProbing = isProbing,
+                    onRequestPermission = { requestPermission(device.deviceId) },
+                    onCdcMonitor = {
+                        runProbe(device.deviceId) { engine.monitorCdc(it) }
+                    },
+                    onHidMonitor = {
+                        runProbe(device.deviceId) { engine.monitorHid(it) }
+                    },
+                    onInquireMassStorage = {
+                        runProbe(device.deviceId) { engine.inquireMassStorage(it) }
+                    },
+                )
                 Spacer(Modifier.height(10.dp))
             }
         }
@@ -183,11 +243,15 @@ fun UsbScreen(modifier: Modifier = Modifier) {
         if (current != null) {
             Spacer(Modifier.height(8.dp))
             Text(
-                text = "Descriptor data is read-only. Milestone 2 does not request device access, claim interfaces, or perform transfers.",
+                text = "Class probes are manual and permission-gated. CDC/HID are input-only; Mass Storage sends INQUIRY + READ CAPACITY only. No media blocks are read or written.",
                 style = MaterialTheme.typography.labelSmall,
                 color = ReProbeColors.TextSecondary,
             )
         }
+    }
+
+    probeResult?.let { result ->
+        ProbeResultDialog(result = result, onDismiss = { probeResult = null })
     }
 }
 
@@ -225,7 +289,7 @@ private fun EmptyUsbState(hostSupported: Boolean) {
             Spacer(Modifier.height(5.dp))
             Text(
                 text = if (hostSupported) {
-                    "No USB device attached. Connect an OTG device or adapter. Attachment is detected automatically; no interface is opened."
+                    "No USB device attached. Connect an OTG device or adapter. Attachment is detected automatically; no interface is opened without your action."
                 } else {
                     "This device does not report the USB host feature. Connect a USB-C OTG adapter or check the host hardware."
                 },
@@ -237,12 +301,22 @@ private fun EmptyUsbState(hostSupported: Boolean) {
 }
 
 @Composable
-private fun UsbDeviceCard(device: UsbDeviceDescriptor) {
+private fun UsbDeviceCard(
+    device: UsbDeviceDescriptor,
+    isProbing: Boolean,
+    onRequestPermission: () -> Unit,
+    onCdcMonitor: () -> Unit,
+    onHidMonitor: () -> Unit,
+    onInquireMassStorage: () -> Unit,
+) {
     var expanded by rememberSaveable(device.deviceId) { mutableStateOf(true) }
     val endpointCount = device.configurations.sumOf { configuration ->
         configuration.interfaces.sumOf { it.endpoints.size }
     }
     val interfaceCount = device.configurations.sumOf { it.interfaces.size }
+    val hasCdc = UsbClassRouter.findCdcDataInterface(device) != null
+    val hasHid = UsbClassRouter.findHidInterface(device) != null
+    val hasMassStorage = UsbClassRouter.findMassStorageInterface(device) != null
 
     Surface(
         modifier = Modifier.fillMaxWidth(),
@@ -282,6 +356,67 @@ private fun UsbDeviceCard(device: UsbDeviceDescriptor) {
                 style = MaterialTheme.typography.labelSmall,
                 color = ReProbeColors.TextSecondary,
             )
+
+            Spacer(Modifier.height(8.dp))
+            if (!device.permissionsGranted) {
+                Text(
+                    text = "Android USB access is required before a class probe can open this device.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = ReProbeColors.TextSecondary,
+                )
+                Spacer(Modifier.height(5.dp))
+                Button(onClick = onRequestPermission) {
+                    Text(
+                        text = "REQUEST USB ACCESS",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = Color.White,
+                    )
+                }
+            } else if (hasCdc || hasHid || hasMassStorage) {
+                Row(horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+                    if (hasCdc) {
+                        TextButton(onClick = onCdcMonitor, enabled = !isProbing) {
+                            Text(
+                                text = "CDC MONITOR",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = ReProbeColors.Crimson,
+                            )
+                        }
+                    }
+                    if (hasHid) {
+                        TextButton(onClick = onHidMonitor, enabled = !isProbing) {
+                            Text(
+                                text = "HID MONITOR",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = ReProbeColors.Crimson,
+                            )
+                        }
+                    }
+                    if (hasMassStorage) {
+                        TextButton(onClick = onInquireMassStorage, enabled = !isProbing) {
+                            Text(
+                                text = "MSC INQUIRY",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = ReProbeColors.Crimson,
+                            )
+                        }
+                    }
+                }
+                if (isProbing) {
+                    Text(
+                        text = "PROBE IN PROGRESS…",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = ReProbeColors.Warning,
+                    )
+                }
+            } else {
+                Text(
+                    text = "No CDC, HID, or Mass Storage interface is exposed by this device.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = ReProbeColors.TextSecondary,
+                )
+            }
+
             Spacer(Modifier.height(8.dp))
             TextButton(onClick = { expanded = !expanded }) {
                 Text(
@@ -310,4 +445,52 @@ private fun UsbDeviceCard(device: UsbDeviceDescriptor) {
             }
         }
     }
+}
+
+@Composable
+private fun ProbeResultDialog(
+    result: UsbProbeEngine.ProbeResult,
+    onDismiss: () -> Unit,
+) {
+    val title = when (result) {
+        is UsbProbeEngine.ProbeResult.Success -> result.title
+        is UsbProbeEngine.ProbeResult.Failure -> "USB PROBE FAILED"
+    }
+    val lines = when (result) {
+        is UsbProbeEngine.ProbeResult.Success -> result.lines
+        is UsbProbeEngine.ProbeResult.Failure -> listOf(result.message)
+    }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = {
+            Text(
+                text = title,
+                style = MaterialTheme.typography.labelLarge,
+            )
+        },
+        text = {
+            Column(
+                modifier = Modifier
+                    .heightIn(max = 460.dp)
+                    .verticalScroll(rememberScrollState()),
+            ) {
+                lines.forEach { line ->
+                    Text(
+                        text = line,
+                        style = MaterialTheme.typography.labelSmall.copy(
+                            fontFamily = FontFamily.Monospace,
+                            lineHeight = 16.sp,
+                        ),
+                        color = ReProbeColors.TextSecondary,
+                    )
+                    Spacer(Modifier.height(3.dp))
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = onDismiss) {
+                Text("CLOSE", style = MaterialTheme.typography.labelSmall)
+            }
+        },
+    )
 }
