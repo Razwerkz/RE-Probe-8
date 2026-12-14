@@ -9,12 +9,16 @@ object ContextTrimmer {
     const val CHARS_PER_TOKEN = 4
     const val PER_MESSAGE_OVERHEAD_TOKENS = 4
     const val SAFETY_MARGIN_TOKENS = 512
+    const val CONTEXT_4K = 4096
     const val CONTEXT_8K = 8192
     const val CONTEXT_16K = 16384
     const val GEMMA_4_E4B_MODEL_ID = "gemma-4-E4B-it-Q4_0"
 
-    fun contextLimitFor(modelId: String): Int =
-        if (modelId == GEMMA_4_E4B_MODEL_ID) CONTEXT_8K else CONTEXT_16K
+    fun contextLimitFor(modelId: String): Int = when (modelId) {
+        GEMINI_NANO_MODEL_ID -> CONTEXT_4K
+        GEMMA_4_E4B_MODEL_ID -> CONTEXT_8K
+        else -> CONTEXT_16K
+    }
 
     /** Budget after reserving a safety margin so trimming stays safely under the limit. */
     fun safeContextBudgetFor(modelId: String): Int =

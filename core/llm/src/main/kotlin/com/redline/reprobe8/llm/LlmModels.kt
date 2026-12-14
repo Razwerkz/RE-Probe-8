@@ -31,8 +31,14 @@ data class LlmModel(
     val id: String,
     val contextLimit: Int = ContextTrimmer.contextLimitFor(id),
     val status: ModelLoadStatus = ModelLoadStatus.UNKNOWN,
+    val displayName: String? = null,
 ) {
-    val contextLabel: String get() = if (contextLimit <= ContextTrimmer.CONTEXT_8K) "8k" else "16k"
+    val contextLabel: String
+        get() = when {
+            contextLimit <= ContextTrimmer.CONTEXT_4K -> "4k"
+            contextLimit <= ContextTrimmer.CONTEXT_8K -> "8k"
+            else -> "16k"
+        }
 }
 
 /** Exact fallback model IDs used when `GET /v1/models` is unreachable. */

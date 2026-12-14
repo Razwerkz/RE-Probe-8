@@ -35,6 +35,7 @@ import okhttp3.sse.EventSources
 
 /** Boundary used by UI/view models so they can be tested with a fake client. */
 interface LlmClientApi {
+    val providerInfo: LlmProviderInfo get() = LOCAL_LLM_PROVIDER_INFO
     fun healthFlow(pollIntervalMs: Long = HEALTH_POLL_INTERVAL_MS): Flow<ServerStatus>
     suspend fun checkHealth(): ServerStatus
     suspend fun fetchModels(): List<LlmModel>
