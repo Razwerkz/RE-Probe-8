@@ -19,8 +19,10 @@ class LlmProvidersTest {
         private val streamFactory: (ChatRequest) -> Flow<ChatStreamEvent> = { emptyFlow() },
         private val status: ServerStatus = ServerStatus.ONLINE,
         private val models: List<LlmModel> = emptyList(),
+        private val providerFlow: Flow<LlmProviderInfo>? = null,
     ) : LlmClientApi {
         val requests = mutableListOf<ChatRequest>()
+        override fun providerInfoFlow(): Flow<LlmProviderInfo> = providerFlow ?: super.providerInfoFlow()
         override fun healthFlow(pollIntervalMs: Long): Flow<ServerStatus> = flow { emit(status) }
         override suspend fun checkHealth(): ServerStatus = status
         override suspend fun fetchModels(): List<LlmModel> = models
@@ -167,4 +169,49 @@ class LlmProvidersTest {
     }
 
     private fun eventsWereEmitted(error: Throwable?): Boolean = error?.suppressed?.isNotEmpty() == true
+
+    @Test
+    fun `toolRunBlockedReason distinguishes availability states from missing function calling`() {
+        val nanoInfo = LlmProviderInfo(
+            id = "gemini-nano",
+            label = "Gemini Nano (AICore)",
+            activeModelId = GEMINI_NANO_MODEL_ID,
+            contextLimitTokens = 4096,
+            toolCallingSupported = true,
+        )
+        assertEquals(null, nanoInfo.toolRunBlockedReason)
+
+        val downloadable = nanoInfo.copy(availability = LlmProviderAvailability.DOWNLOADABLE).toolRunBlockedReason
+        assertTrue(downloadable!!.contains("downloadable"))
+        assertTrue(downloadable.contains("Settings"))
+        val downloading = nanoInfo.copy(availability = LlmProviderAvailability.DOWNLOADING).toolRunBlockedReason
+        assertTrue(downloading!!.contains("downloading"))
+        assertTrue(downloading.contains("Settings"))
+        val unavailable = nanoInfo.copy(availability = LlmProviderAvailability.UNAVAILABLE).toolRunBlockedReason
+        assertTrue(unavailable!!.contains("unavailable"))
+        assertTrue(unavailable.contains("Settings"))
+
+        val noTools = nanoInfo.copy(toolCallingSupported = false).toolRunBlockedReason
+        assertTrue(noTools!!.contains("tool calling"))
+        assertTrue(noTools.contains("Settings"))
+        assertFalse(noTools.contains("unavailable"))
+    }
+
+    @Test
+    fun `auto fallback exposes primary provider info stream`() = runTest {
+        val first = LlmProviderInfo(
+            id = "gemini-nano",
+            label = "Gemini Nano (AICore)",
+            activeModelId = GEMINI_NANO_MODEL_ID,
+            contextLimitTokens = 4096,
+            toolCallingSupported = true,
+        )
+        val second = first.copy(availability = LlmProviderAvailability.DOWNLOADING)
+        val primary = FakeClient(
+            providerInfo = first,
+            providerFlow = flow { emit(first); emit(second) },
+        )
+        val client = AutoFallbackLlmClient(primary, FakeClient())
+        assertEquals(listOf(first, second), client.providerInfoFlow().toList())
+    }
 }

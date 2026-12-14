@@ -60,7 +60,7 @@ class MlKitNanoBackend : NanoBackend {
         NanoCapabilities(
             status = NanoFeatureStatus.UNAVAILABLE,
             config = config,
-            error = NanoErrorMapper.userMessage(toNanoException(error)),
+            error = NanoErrorMapper.userMessage(error.toNanoException()),
         )
     }
 
@@ -81,14 +81,14 @@ class MlKitNanoBackend : NanoBackend {
 
                     DownloadStatus.DownloadCompleted -> emit(NanoDownloadEvent.Completed)
                     is DownloadStatus.DownloadFailed -> emit(
-                        NanoDownloadEvent.Failed(NanoErrorMapper.userMessage(toNanoException(status.e))),
+                        NanoDownloadEvent.Failed(NanoErrorMapper.userMessage(status.e.toNanoException())),
                     )
                 }
             }
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (error: Throwable) {
-            emit(NanoDownloadEvent.Failed(NanoErrorMapper.userMessage(toNanoException(error))))
+            emit(NanoDownloadEvent.Failed(NanoErrorMapper.userMessage(error.toNanoException())))
         }
     }
 
@@ -97,7 +97,7 @@ class MlKitNanoBackend : NanoBackend {
     } catch (cancelled: CancellationException) {
         throw cancelled
     } catch (error: Throwable) {
-        throw toNanoException(error)
+        throw error.toNanoException()
     }
 
     override fun generate(
@@ -125,7 +125,7 @@ class MlKitNanoBackend : NanoBackend {
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (error: Throwable) {
-            throw toNanoException(error)
+            throw error.toNanoException()
         }
     }
 
@@ -201,28 +201,6 @@ class MlKitNanoBackend : NanoBackend {
         return builder.build()
     }
 
-    private fun toNanoException(error: Throwable): NanoException {
-        if (error is NanoException) return error
-        if (error is GenAiException) {
-            val code = when (error.errorCode) {
-                GenAiException.ErrorCode.BUSY -> NanoErrorCodes.BUSY
-                GenAiException.ErrorCode.PER_APP_BATTERY_USE_QUOTA_EXCEEDED -> NanoErrorCodes.BATTERY_QUOTA
-                GenAiException.ErrorCode.BACKGROUND_USE_BLOCKED -> NanoErrorCodes.BACKGROUND_BLOCKED
-                else -> null
-            }
-            val retryDelayMs = runCatching { error.retryDelay.toMillis() }.getOrNull()
-            return NanoException(
-                code = code,
-                retryDelayMs = retryDelayMs,
-                message = error.message ?: "AICore error ${error.errorCode}",
-            )
-        }
-        return NanoException(
-            code = null,
-            retryDelayMs = null,
-            message = error.message ?: error::class.simpleName ?: "ML Kit GenAI error",
-        )
-    }
 }
 
 internal fun FunctionCall.toNanoFunctionCall(): NanoFunctionCall = NanoFunctionCall(
@@ -251,4 +229,35 @@ internal fun callbackEventFlow(
             send(NanoStreamEvent.ToolCalls(calls))
         }
     }.buffer(Channel.UNLIMITED)
+}
+
+internal fun Throwable.toNanoException(): NanoException {
+    val error = this
+    if (error is NanoException) return error
+    if (error is GenAiException) {
+        val code = when (error.errorCode) {
+            GenAiException.ErrorCode.BUSY -> NanoErrorCodes.BUSY
+            GenAiException.ErrorCode.PER_APP_BATTERY_USE_QUOTA_EXCEEDED -> NanoErrorCodes.BATTERY_QUOTA
+            GenAiException.ErrorCode.BACKGROUND_USE_BLOCKED -> NanoErrorCodes.BACKGROUND_BLOCKED
+            GenAiException.ErrorCode.NOT_AVAILABLE -> NanoErrorCodes.NOT_AVAILABLE
+            GenAiException.ErrorCode.NEEDS_SYSTEM_UPDATE -> NanoErrorCodes.NEEDS_SYSTEM_UPDATE
+            GenAiException.ErrorCode.FEATURE_NOT_FOUND -> NanoErrorCodes.FEATURE_NOT_FOUND
+            GenAiException.ErrorCode.AICORE_INCOMPATIBLE -> NanoErrorCodes.AICORE_INCOMPATIBLE
+            GenAiException.ErrorCode.NOT_ENOUGH_DISK_SPACE -> NanoErrorCodes.NOT_ENOUGH_DISK_SPACE
+            GenAiException.ErrorCode.REQUEST_TOO_LARGE -> NanoErrorCodes.REQUEST_TOO_LARGE
+            GenAiException.ErrorCode.REQUEST_TOO_SMALL -> NanoErrorCodes.REQUEST_TOO_SMALL
+            else -> null
+        }
+        val retryDelayMs = runCatching { error.retryDelay.toMillis() }.getOrNull()
+        return NanoException(
+            code = code,
+            retryDelayMs = retryDelayMs,
+            message = error.message ?: "AICore error ${error.errorCode}",
+        )
+    }
+    return NanoException(
+        code = null,
+        retryDelayMs = null,
+        message = error.message ?: error::class.simpleName ?: "ML Kit GenAI error",
+    )
 }

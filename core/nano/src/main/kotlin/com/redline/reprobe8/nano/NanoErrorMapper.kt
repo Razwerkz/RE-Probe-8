@@ -24,7 +24,22 @@ object NanoErrorMapper {
             NanoErrorCodes.BACKGROUND_BLOCKED ->
                 "Gemini Nano only runs while RE Probe 8 is in the foreground."
 
-            else -> "Gemini Nano failed: ${error.message ?: error::class.simpleName}"
+            NanoErrorCodes.NOT_AVAILABLE,
+            NanoErrorCodes.NEEDS_SYSTEM_UPDATE,
+            NanoErrorCodes.FEATURE_NOT_FOUND,
+            NanoErrorCodes.AICORE_INCOMPATIBLE,
+            -> "Gemini Nano is unavailable or needs an update (${error.message}); open Settings → Gemini Nano (AICore) to check AICore."
+
+            NanoErrorCodes.NOT_ENOUGH_DISK_SPACE ->
+                "Not enough free storage to download Gemini Nano; free space and retry in Settings → Gemini Nano (AICore)."
+
+            NanoErrorCodes.REQUEST_TOO_LARGE ->
+                "Gemini Nano request is too large for the model context; shorten the prompt or switch provider in Settings → Gemini Nano (AICore)."
+
+            NanoErrorCodes.REQUEST_TOO_SMALL ->
+                "Gemini Nano request is too small; add more input and retry from Settings → Gemini Nano (AICore)."
+
+            else -> "Gemini Nano failed: ${error.message ?: error::class.simpleName}; check Settings → Gemini Nano (AICore) for availability."
         }
     }
 }

@@ -10,6 +10,7 @@ import com.redline.reprobe8.llm.ContextTrimmer
 import com.redline.reprobe8.llm.LOCAL_TOOL_MODEL_ID
 import com.redline.reprobe8.llm.LlmClientApi
 import com.redline.reprobe8.llm.LlmToolCall
+import com.redline.reprobe8.llm.toolRunBlockedReason
 import kotlinx.coroutines.CancellationException
 
 const val HACKING_AGENT_MODEL_ID = LOCAL_TOOL_MODEL_ID
@@ -54,9 +55,7 @@ class HackingAgent(
         val tools = toolbox.toolSpecs()
         if (tools.isEmpty()) return "No agent tools are available."
         val provider = client.providerInfo
-        if (!provider.toolCallingSupported) {
-            return "${provider.label} does not support tool calling on this device; switch provider to Auto or Local server in Settings."
-        }
+        provider.toolRunBlockedReason?.let { return it }
         val modelId = provider.activeModelId
         val smallContext = provider.contextLimitTokens < 8192
         val maxToolResultChars = if (smallContext) {

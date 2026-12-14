@@ -9,6 +9,7 @@ import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.callbackFlow
+import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.withContext
@@ -36,6 +37,7 @@ import okhttp3.sse.EventSources
 /** Boundary used by UI/view models so they can be tested with a fake client. */
 interface LlmClientApi {
     val providerInfo: LlmProviderInfo get() = LOCAL_LLM_PROVIDER_INFO
+    fun providerInfoFlow(): Flow<LlmProviderInfo> = flowOf(providerInfo)
     fun healthFlow(pollIntervalMs: Long = HEALTH_POLL_INTERVAL_MS): Flow<ServerStatus>
     suspend fun checkHealth(): ServerStatus
     suspend fun fetchModels(): List<LlmModel>

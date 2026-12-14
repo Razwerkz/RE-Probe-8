@@ -8,6 +8,7 @@ import com.redline.reprobe8.llm.GEMINI_NANO_MODEL_ID
 import com.redline.reprobe8.llm.LlmFunctionCall
 import com.redline.reprobe8.llm.LlmFunctionSpec
 import com.redline.reprobe8.llm.LlmModel
+import com.redline.reprobe8.llm.LlmProviderAvailability
 import com.redline.reprobe8.llm.LlmToolCall
 import com.redline.reprobe8.llm.LlmToolSpec
 import com.redline.reprobe8.llm.ModelLoadStatus
@@ -103,6 +104,7 @@ class NanoLlmClientTest {
         assertEquals(GEMINI_NANO_MODEL_ID, client.providerInfo.activeModelId)
         assertEquals(4096, client.providerInfo.contextLimitTokens)
         assertFalse(client.providerInfo.toolCallingSupported)
+        assertEquals(LlmProviderAvailability.UNAVAILABLE, client.providerInfo.availability)
     }
 
     @Test
@@ -116,6 +118,7 @@ class NanoLlmClientTest {
 
         assertEquals(6000, client.providerInfo.contextLimitTokens)
         assertTrue(client.providerInfo.toolCallingSupported)
+        assertEquals(LlmProviderAvailability.AVAILABLE, client.providerInfo.availability)
     }
 
     @Test
@@ -389,10 +392,37 @@ class NanoLlmClientTest {
 
         val genericNano = NanoErrorMapper.userMessage(NanoException(message = "boom"))
         assertTrue(genericNano.contains("boom"))
+        assertTrue(genericNano.contains("Settings"))
         val generic = NanoErrorMapper.userMessage(IllegalStateException("other"))
         assertTrue(generic.contains("other"))
+        assertTrue(generic.contains("Settings"))
         assertNull(NanoErrorMapper.retryDelaySeconds(null))
+
+        listOf(
+            NanoErrorCodes.NOT_AVAILABLE,
+            NanoErrorCodes.NEEDS_SYSTEM_UPDATE,
+            NanoErrorCodes.FEATURE_NOT_FOUND,
+            NanoErrorCodes.AICORE_INCOMPATIBLE,
+        ).forEach { code ->
+            val message = NanoErrorMapper.userMessage(NanoException(code, message = "detail"))
+            assertTrue(message.contains("unavailable"))
+            assertTrue(message.contains("update"))
+            assertTrue(message.contains("Settings"))
+        }
+
+        val disk = NanoErrorMapper.userMessage(NanoErrorCodes.NOT_ENOUGH_DISK_SPACE, "disk")
+        assertTrue(disk.contains("storage"))
+        assertTrue(disk.contains("Settings"))
+        val tooLarge = NanoErrorMapper.userMessage(NanoErrorCodes.REQUEST_TOO_LARGE, "big")
+        assertTrue(tooLarge.contains("too large"))
+        assertTrue(tooLarge.contains("Settings"))
+        val tooSmall = NanoErrorMapper.userMessage(NanoErrorCodes.REQUEST_TOO_SMALL, "small")
+        assertTrue(tooSmall.contains("too small"))
+        assertTrue(tooSmall.contains("Settings"))
     }
+
+    private fun NanoErrorMapper.userMessage(code: String, errorMessage: String): String =
+        userMessage(NanoException(code = code, message = errorMessage))
 
     @Test
     fun `streamChat surfaces NanoException as friendly IOException`() = runTest {
@@ -426,5 +456,31 @@ class NanoLlmClientTest {
         val error = runCatching { client.streamChat(userRequest()).toList() }.exceptionOrNull()
 
         assertTrue(error is CancellationException)
+    }
+
+    @Test
+    fun `providerInfoFlow emits availability updates as manager state changes`() = runTest {
+        val backend = FakeNanoBackend().apply {
+            capabilities[stable] = NanoCapabilities(
+                status = NanoFeatureStatus.DOWNLOADABLE,
+                config = stable,
+            )
+        }
+        val manager = NanoModelManager(backend)
+        val client = NanoLlmClient(backend, manager)
+        manager.refresh()
+        val infos = mutableListOf<com.redline.reprobe8.llm.LlmProviderInfo>()
+
+        val job = launch { client.providerInfoFlow().collect { infos += it } }
+        runCurrent()
+        assertEquals(LlmProviderAvailability.DOWNLOADABLE, infos.last().availability)
+        assertFalse(infos.last().toolCallingSupported)
+
+        backend.capabilities[stable] = availableCaps(functionCalling = true)
+        manager.refresh()
+        runCurrent()
+        assertEquals(LlmProviderAvailability.AVAILABLE, infos.last().availability)
+        assertTrue(infos.last().toolCallingSupported)
+        job.cancel()
     }
 }

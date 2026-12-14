@@ -10,6 +10,9 @@ import com.redline.reprobe8.llm.ChatStreamEvent
 import com.redline.reprobe8.llm.DEFAULT_LLM_BASE_URL
 import com.redline.reprobe8.llm.LlmClientApi
 import com.redline.reprobe8.llm.LlmModel
+import com.redline.reprobe8.llm.GEMINI_NANO_MODEL_ID
+import com.redline.reprobe8.llm.LlmProviderAvailability
+import com.redline.reprobe8.llm.LlmProviderInfo
 import com.redline.reprobe8.llm.LlmProviderKind
 import com.redline.reprobe8.llm.LlmProviderMode
 import com.redline.reprobe8.llm.ProviderSelection
@@ -159,6 +162,45 @@ class AppShellContractTest {
         override suspend fun fetchModels(): List<LlmModel> = emptyList()
         override fun streamChat(request: ChatRequest): Flow<ChatStreamEvent> = emptyFlow()
         override fun close() = Unit
+    }
+
+    @Test
+    fun `provider aware offline banner distinguishes Nano states`() {
+        val nano = LlmProviderInfo(
+            id = "gemini-nano",
+            label = "Gemini Nano (AICore)",
+            activeModelId = GEMINI_NANO_MODEL_ID,
+            contextLimitTokens = 32768,
+            toolCallingSupported = true,
+        )
+        assertEquals("Online", llmStatusBanner(ServerStatus.ONLINE, nano))
+
+        val downloadable = llmStatusBanner(
+            ServerStatus.OFFLINE,
+            nano.copy(availability = LlmProviderAvailability.DOWNLOADABLE),
+        )
+        assertTrue(downloadable.contains("Gemini Nano"))
+        assertTrue(downloadable.contains("downloadable"))
+        assertTrue(downloadable.contains("Settings"))
+
+        val downloading = llmStatusBanner(
+            ServerStatus.OFFLINE,
+            nano.copy(availability = LlmProviderAvailability.DOWNLOADING),
+        )
+        assertTrue(downloading.contains("downloading"))
+        assertTrue(downloading.contains("Settings"))
+
+        val unavailable = llmStatusBanner(
+            ServerStatus.OFFLINE,
+            nano.copy(availability = LlmProviderAvailability.UNAVAILABLE),
+        )
+        assertTrue(unavailable.contains("unavailable"))
+        assertTrue(unavailable.contains("Settings"))
+
+        assertEquals(
+            "Server is off — enable the Local LLM tile",
+            llmStatusBanner(ServerStatus.OFFLINE, com.redline.reprobe8.llm.LOCAL_LLM_PROVIDER_INFO),
+        )
     }
 
     @Test

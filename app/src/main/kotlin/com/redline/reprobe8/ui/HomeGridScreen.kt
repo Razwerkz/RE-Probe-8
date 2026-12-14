@@ -39,6 +39,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.redline.reprobe8.llm.LlmProviderInfo
 import com.redline.reprobe8.llm.ServerStatus
 import com.redline.reprobe8.plugin.PluginStatus
 import com.redline.reprobe8.plugin.ProbeMode
@@ -54,6 +55,7 @@ fun HomeGridScreen(
     serverStatus: ServerStatus,
     safetyMode: SafetyMode,
     llmBaseUrl: String,
+    llmProviderInfo: LlmProviderInfo,
     isUnfolded: Boolean,
     onOpenSettings: () -> Unit,
     onPluginClick: (ProbeMode) -> Unit,
@@ -68,6 +70,7 @@ fun HomeGridScreen(
             serverStatus = serverStatus,
             safetyMode = safetyMode,
             llmBaseUrl = llmBaseUrl,
+            llmProviderInfo = llmProviderInfo,
             isUnfolded = isUnfolded,
             activeCount = plugins.count { it.status == PluginStatus.ACTIVE },
             onOpenSettings = onOpenSettings,
@@ -100,6 +103,7 @@ private fun TelemetryTopStrip(
     serverStatus: ServerStatus,
     safetyMode: SafetyMode,
     llmBaseUrl: String,
+    llmProviderInfo: LlmProviderInfo,
     isUnfolded: Boolean,
     activeCount: Int,
     onOpenSettings: () -> Unit,
@@ -163,7 +167,7 @@ private fun TelemetryTopStrip(
                 )
                 Spacer(Modifier.width(6.dp))
                 Text(
-                    text = llmStatusBanner(serverStatus),
+                    text = llmStatusBanner(serverStatus, llmProviderInfo),
                     style = MaterialTheme.typography.labelSmall,
                     color = if (serverStatus == ServerStatus.ONLINE) ReProbeColors.Online else ReProbeColors.Warning,
                 )

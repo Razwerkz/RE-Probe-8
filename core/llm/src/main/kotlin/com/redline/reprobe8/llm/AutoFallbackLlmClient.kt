@@ -17,6 +17,8 @@ class AutoFallbackLlmClient(
 ) : LlmClientApi {
     override val providerInfo: LlmProviderInfo get() = primary.providerInfo
 
+    override fun providerInfoFlow(): Flow<LlmProviderInfo> = primary.providerInfoFlow()
+
     override fun healthFlow(pollIntervalMs: Long): Flow<ServerStatus> = primary.healthFlow(pollIntervalMs)
 
     override suspend fun checkHealth(): ServerStatus = primary.checkHealth()

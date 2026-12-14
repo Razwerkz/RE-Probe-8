@@ -124,4 +124,35 @@ class MlKitToolSchemaMapperTest {
         assertTrue(MlKitToolSchemaMapper.toFunctionArgValues("not json").isEmpty())
         assertTrue(MlKitToolSchemaMapper.toFunctionArgValues("[]").isEmpty())
     }
+
+    @Test
+    fun `rejects unsupported schema keywords clearly`() {
+        val schemas = listOf(
+            buildJsonObject {
+                put("type", "object")
+                putJsonObject("properties") {
+                    putJsonObject("mode") {
+                        put("type", "string")
+                        putJsonArray("enum") { add(JsonPrimitive("fast")) }
+                    }
+                }
+            },
+            buildJsonObject {
+                put("type", "object")
+                putJsonArray("oneOf") { add(JsonPrimitive("x")) }
+            },
+            buildJsonObject {
+                put("type", "object")
+                put("additionalProperties", JsonPrimitive(false))
+            },
+        )
+        schemas.forEach { schema ->
+            val error = runCatching {
+                MlKitToolSchemaMapper.toFunctionDeclaration(NanoToolDeclaration("bad", "Bad", schema))
+            }.exceptionOrNull()
+
+            assertTrue(error is NanoException)
+            assertTrue(error!!.message!!.contains("Unsupported tool schema keyword"))
+        }
+    }
 }

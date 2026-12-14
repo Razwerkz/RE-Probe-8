@@ -39,6 +39,7 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.redline.reprobe8.agent.engagement.EngagementScope
 import com.redline.reprobe8.agent.engagement.EngagementSession
 import com.redline.reprobe8.agent.engagement.EngagementStatus
@@ -48,6 +49,8 @@ import com.redline.reprobe8.agent.skills.SkillParser
 import com.redline.reprobe8.agent.tools.ProbeToolSpec
 import com.redline.reprobe8.agent.tools.ToolRisk
 import com.redline.reprobe8.llm.LlmClientApi
+import com.redline.reprobe8.llm.LlmProviderAvailability
+import com.redline.reprobe8.llm.toolRunBlockedReason
 import com.redline.reprobe8.plugin.theme.ReProbeColors
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
@@ -72,7 +75,9 @@ fun HackingScreen(client: LlmClientApi, modifier: Modifier = Modifier) {
     val catalog = remember(context) { loadSkillCatalog(context) }
     val toolbox = remember(context) { AgentToolbox.forDevice(context) }
     val registry = toolbox.registry
-    val providerInfo = client.providerInfo
+    val providerInfo by remember(client) { client.providerInfoFlow() }.collectAsStateWithLifecycle(
+        initialValue = client.providerInfo,
+    )
     val agent = remember(client, toolbox) { HackingAgent(client, toolbox) }
     val scope = rememberCoroutineScope()
 
@@ -118,7 +123,14 @@ fun HackingScreen(client: LlmClientApi, modifier: Modifier = Modifier) {
                     color = ReProbeColors.TextPrimary,
                 )
             }
-            StatusPill(providerInfo.label.uppercase(), ReProbeColors.Online)
+            StatusPill(
+                text = providerInfo.label.uppercase(),
+                color = if (providerInfo.availability == LlmProviderAvailability.AVAILABLE) {
+                    ReProbeColors.Online
+                } else {
+                    ReProbeColors.Warning
+                },
+            )
         }
 
         Spacer(Modifier.height(10.dp))
@@ -261,10 +273,10 @@ fun HackingScreen(client: LlmClientApi, modifier: Modifier = Modifier) {
             style = MaterialTheme.typography.bodySmall,
             color = ReProbeColors.TextSecondary,
         )
-        if (!providerInfo.toolCallingSupported) {
+        providerInfo.toolRunBlockedReason?.let { blockedReason ->
             Spacer(Modifier.height(6.dp))
             Text(
-                text = "⚠ ${providerInfo.label} tool calling is not available on this device. Switch provider to Auto or Local server in Settings → Gemini Nano (AICore).",
+                text = "⚠ $blockedReason",
                 style = MaterialTheme.typography.labelSmall,
                 color = ReProbeColors.Warning,
             )
@@ -295,8 +307,8 @@ fun HackingScreen(client: LlmClientApi, modifier: Modifier = Modifier) {
             onClick = {
                 val activeSession = session
                 when {
-                    !providerInfo.toolCallingSupported ->
-                        agentError = "${providerInfo.label} tool calling is not available on this device; switch provider in Settings."
+                    providerInfo.toolRunBlockedReason != null ->
+                        agentError = providerInfo.toolRunBlockedReason
 
                     activeSession == null -> agentError = "Create a scoped engagement first."
                     activeSession.status != EngagementStatus.APPROVED ->
@@ -338,7 +350,7 @@ fun HackingScreen(client: LlmClientApi, modifier: Modifier = Modifier) {
                     }
                 }
             },
-            enabled = !agentRunning && providerInfo.toolCallingSupported,
+            enabled = !agentRunning && providerInfo.toolRunBlockedReason == null,
         ) {
             Text(
                 text = if (agentRunning) "AGENT RUNNING…" else "RUN AGENT",

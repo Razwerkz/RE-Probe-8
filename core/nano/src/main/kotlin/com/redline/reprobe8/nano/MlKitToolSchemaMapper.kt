@@ -26,7 +26,21 @@ object MlKitToolSchemaMapper {
             parameters = toFunctionSchema(tool.parametersSchema),
         )
 
+    private val SUPPORTED_SCHEMA_KEYWORDS = setOf(
+        "type",
+        "description",
+        "properties",
+        "required",
+        "items",
+    )
+
     fun toFunctionSchema(schema: JsonObject): FunctionSchema {
+        val unsupportedKeywords = schema.keys.filterNot { it in SUPPORTED_SCHEMA_KEYWORDS }
+        if (unsupportedKeywords.isNotEmpty()) {
+            throw NanoException(
+                message = "Unsupported tool schema keyword(s): ${unsupportedKeywords.sorted().joinToString(", ")}",
+            )
+        }
         val type = schema.stringOrNull("type")
             ?: throw NanoException(message = "Unsupported tool schema type: missing")
         val description = schema.stringOrNull("description")

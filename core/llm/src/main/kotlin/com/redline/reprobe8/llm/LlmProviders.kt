@@ -20,13 +20,39 @@ enum class LlmProviderKind {
     LOCAL_SERVER,
 }
 
+enum class LlmProviderAvailability {
+    AVAILABLE,
+    DOWNLOADABLE,
+    DOWNLOADING,
+    UNAVAILABLE,
+}
+
 data class LlmProviderInfo(
     val id: String,
     val label: String,
     val activeModelId: String,
     val contextLimitTokens: Int,
     val toolCallingSupported: Boolean,
+    val availability: LlmProviderAvailability = LlmProviderAvailability.AVAILABLE,
 )
+
+val LlmProviderInfo.toolRunBlockedReason: String?
+    get() = when (availability) {
+        LlmProviderAvailability.DOWNLOADABLE ->
+            "$label is downloadable; open Settings → Gemini Nano (AICore) to download it."
+
+        LlmProviderAvailability.DOWNLOADING ->
+            "$label is still downloading; wait for the download in Settings → Gemini Nano (AICore) to finish."
+
+        LlmProviderAvailability.UNAVAILABLE ->
+            "$label is unavailable; open Settings → Gemini Nano (AICore) to download or update it."
+
+        LlmProviderAvailability.AVAILABLE -> if (!toolCallingSupported) {
+            "$label does not support tool calling on this device; switch provider to Auto or Local server in Settings."
+        } else {
+            null
+        }
+    }
 
 val LOCAL_LLM_PROVIDER_INFO = LlmProviderInfo(
     id = "local-server",

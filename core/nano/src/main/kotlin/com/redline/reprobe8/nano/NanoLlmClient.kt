@@ -7,6 +7,7 @@ import com.redline.reprobe8.llm.GEMINI_NANO_MODEL_ID
 import com.redline.reprobe8.llm.LlmClientApi
 import com.redline.reprobe8.llm.LlmFunctionCall
 import com.redline.reprobe8.llm.LlmModel
+import com.redline.reprobe8.llm.LlmProviderAvailability
 import com.redline.reprobe8.llm.LlmProviderInfo
 import com.redline.reprobe8.llm.LlmToolCall
 import com.redline.reprobe8.llm.ModelLoadStatus
@@ -14,6 +15,7 @@ import com.redline.reprobe8.llm.ServerStatus
 import java.io.IOException
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.map
 
@@ -22,16 +24,25 @@ class NanoLlmClient(
     private val manager: NanoModelManager,
 ) : LlmClientApi {
     override val providerInfo: LlmProviderInfo
-        get() {
-            val state = manager.state.value
-            return LlmProviderInfo(
-                id = "gemini-nano",
-                label = "Gemini Nano (AICore)",
-                activeModelId = GEMINI_NANO_MODEL_ID,
-                contextLimitTokens = state.tokenLimit,
-                toolCallingSupported = state.toolCallingSupported,
-            )
-        }
+        get() = providerInfoFor(manager.state.value)
+
+    override fun providerInfoFlow(): Flow<LlmProviderInfo> =
+        manager.state.map { providerInfoFor(it) }.distinctUntilChanged()
+
+    private fun providerInfoFor(state: NanoModelState): LlmProviderInfo = LlmProviderInfo(
+        id = "gemini-nano",
+        label = "Gemini Nano (AICore)",
+        activeModelId = GEMINI_NANO_MODEL_ID,
+        contextLimitTokens = state.tokenLimit,
+        toolCallingSupported = state.isAvailable && state.toolCallingSupported,
+        availability = when {
+            state.downloading -> LlmProviderAvailability.DOWNLOADING
+            state.status == NanoFeatureStatus.AVAILABLE -> LlmProviderAvailability.AVAILABLE
+            state.status == NanoFeatureStatus.DOWNLOADABLE -> LlmProviderAvailability.DOWNLOADABLE
+            state.status == NanoFeatureStatus.DOWNLOADING -> LlmProviderAvailability.DOWNLOADING
+            else -> LlmProviderAvailability.UNAVAILABLE
+        },
+    )
 
     override fun healthFlow(pollIntervalMs: Long): Flow<ServerStatus> =
         manager.state.map { state ->

@@ -397,7 +397,7 @@ private fun EmptyChatState(state: InferenceUiState) {
         )
         Spacer(Modifier.height(8.dp))
         Text(
-            text = "Model: ${state.selectedModelId}",
+            text = "Model: ${state.selectedModel.displayName ?: state.selectedModelId}",
             style = MaterialTheme.typography.labelMedium,
             color = ReProbeColors.TextPrimary,
         )

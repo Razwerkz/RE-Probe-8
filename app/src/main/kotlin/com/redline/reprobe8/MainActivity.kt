@@ -19,7 +19,10 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.LocalContext
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.repeatOnLifecycle
 import com.redline.reprobe8.bluetooth.BluetoothPlugin
 import com.redline.reprobe8.camera.CameraPlugin
 import com.redline.reprobe8.data.SettingsRepository
@@ -98,10 +101,13 @@ fun ReProbeApp(isUnfolded: Boolean) {
     DisposableEffect(nanoManager) {
         onDispose { nanoManager.close() }
     }
-    LaunchedEffect(nanoManager) {
-        while (isActive) {
-            nanoManager.refresh()
-            delay(5_000L)
+    val lifecycleOwner = LocalLifecycleOwner.current
+    LaunchedEffect(nanoManager, lifecycleOwner) {
+        lifecycleOwner.lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
+            while (isActive) {
+                nanoManager.refresh()
+                delay(5_000L)
+            }
         }
     }
 
@@ -174,6 +180,7 @@ fun ReProbeApp(isUnfolded: Boolean) {
             serverStatus = serverStatus,
             safetyMode = SafetyMode.PASSIVE_ONLY,
             llmBaseUrl = llmBaseUrl,
+            llmProviderInfo = inferenceClient.providerInfo,
             isUnfolded = isUnfolded,
             onOpenSettings = {
                 tetherState = tetherController.refresh()
