@@ -3,6 +3,7 @@ package com.redline.reprobe8.camera
 import android.content.Context
 import android.content.pm.PackageManager
 import android.os.SystemClock
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.camera.core.Camera
@@ -25,6 +26,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
@@ -82,7 +84,8 @@ fun CameraScreen(modifier: Modifier = Modifier) {
     val lifecycleOwner = LocalLifecycleOwner.current
     val mainExecutor = remember(context) { ContextCompat.getMainExecutor(context) }
     val analysisExecutor = remember { Executors.newSingleThreadExecutor() }
-    val previewView = remember(context) {
+    var fullscreen by rememberSaveable { mutableStateOf(false) }
+    val previewView = remember(context, fullscreen) {
         PreviewView(context).apply {
             scaleType = PreviewView.ScaleType.FILL_CENTER
         }
@@ -136,7 +139,7 @@ fun CameraScreen(modifier: Modifier = Modifier) {
         }
     }
 
-    LaunchedEffect(permissionGranted, mode, lens, lifecycleOwner) {
+    LaunchedEffect(permissionGranted, mode, lens, lifecycleOwner, fullscreen, previewView) {
         cameraReady = false
         status = null
         cameraRef = null
@@ -225,6 +228,97 @@ fun CameraScreen(modifier: Modifier = Modifier) {
             boost = mode == CameraMode.LOW_LIGHT && lowLightBoost,
         )
         safely { camera.cameraControl.setExposureCompensationIndex(exposure ?: 0) }
+    }
+
+    BackHandler(enabled = fullscreen) { fullscreen = false }
+
+    if (fullscreen && permissionGranted) {
+        Box(modifier = modifier.fillMaxSize().background(Color.Black)) {
+            AndroidView(
+                factory = { previewView },
+                modifier = Modifier.fillMaxSize(),
+            )
+            Row(
+                modifier = Modifier
+                    .align(Alignment.TopCenter)
+                    .fillMaxWidth()
+                    .padding(10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Surface(
+                    shape = RoundedCornerShape(5.dp),
+                    color = Color.Black.copy(alpha = 0.68f),
+                    border = BorderStroke(1.dp, ReProbeColors.Border),
+                ) {
+                    Text(
+                        text = "FULLSCREEN · ${mode.label}",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = Color.White,
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp),
+                    )
+                }
+                Spacer(Modifier.weight(1f))
+                Surface(
+                    modifier = Modifier.clickable { fullscreen = false },
+                    shape = RoundedCornerShape(5.dp),
+                    color = Color.Black.copy(alpha = 0.68f),
+                    border = BorderStroke(1.dp, ReProbeColors.Crimson.copy(alpha = 0.7f)),
+                ) {
+                    Text(
+                        text = "EXIT FULLSCREEN",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = Color.White,
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp),
+                    )
+                }
+            }
+            Surface(
+                modifier = Modifier.align(Alignment.BottomCenter).fillMaxWidth(),
+                color = Color.Black.copy(alpha = 0.74f),
+                contentColor = ReProbeColors.TextPrimary,
+            ) {
+                Column(
+                    modifier = Modifier
+                        .heightIn(max = 300.dp)
+                        .verticalScroll(rememberScrollState())
+                        .padding(12.dp),
+                ) {
+                    if (status != null) {
+                        Text(
+                            text = status ?: "",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = ReProbeColors.Danger,
+                        )
+                        Spacer(Modifier.height(4.dp))
+                    } else if (!cameraReady) {
+                        Text(
+                            text = "BINDING CAMERA…",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = ReProbeColors.Warning,
+                        )
+                        Spacer(Modifier.height(4.dp))
+                    }
+                    CameraModeControls(
+                        mode = mode,
+                        cameraReady = cameraReady,
+                        zoom = zoom,
+                        onZoomChange = { zoom = it },
+                        torchOn = torchOn,
+                        onToggleTorch = { torchOn = !torchOn },
+                        lowLightBoost = lowLightBoost,
+                        onToggleBoost = { lowLightBoost = !lowLightBoost },
+                        exposureMin = exposureMin,
+                        exposureMax = exposureMax,
+                        ocrText = ocrText,
+                        barcodeValues = barcodeValues,
+                        luminance = luminance,
+                        pwmPoints = pwmPoints,
+                        externalAvailable = externalAvailable,
+                    )
+                }
+            }
+        }
+        return
     }
 
     Column(
@@ -330,6 +424,22 @@ fun CameraScreen(modifier: Modifier = Modifier) {
                 factory = { previewView },
                 modifier = Modifier.fillMaxSize(),
             )
+            Surface(
+                modifier = Modifier
+                    .align(Alignment.TopEnd)
+                    .padding(8.dp)
+                    .clickable { fullscreen = true },
+                shape = RoundedCornerShape(5.dp),
+                color = Color.Black.copy(alpha = 0.68f),
+                border = BorderStroke(1.dp, ReProbeColors.Border),
+            ) {
+                Text(
+                    text = "FULLSCREEN",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = Color.White,
+                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp),
+                )
+            }
         }
         Spacer(Modifier.height(6.dp))
         Text(
@@ -354,88 +464,23 @@ fun CameraScreen(modifier: Modifier = Modifier) {
         }
 
         Spacer(Modifier.height(12.dp))
-        when (mode) {
-            CameraMode.PCB_LOUPE -> {
-                SectionTitle("PCB LOUPE", "ZOOM ${(zoom * 100).toInt()}%")
-                Slider(
-                    value = zoom,
-                    onValueChange = { zoom = it },
-                    valueRange = 0f..1f,
-                )
-                TextButton(onClick = { torchOn = !torchOn }, enabled = cameraReady) {
-                    Text(
-                        text = if (torchOn) "TORCH ON" else "TORCH OFF",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = if (torchOn) ReProbeColors.Warning else ReProbeColors.Crimson,
-                    )
-                }
-            }
-
-            CameraMode.OCR_BARCODE -> {
-                SectionTitle("OCR / BARCODE", "ON-DEVICE")
-                ResultPanel(
-                    lines = listOf(
-                        "TEXT: ${ocrText.ifBlank { "No text recognized yet." }}",
-                        "BARCODES: ${if (barcodeValues.isEmpty()) "None detected yet." else barcodeValues.joinToString(" | ")}",
-                    ),
-                )
-            }
-
-            CameraMode.LOW_LIGHT -> {
-                SectionTitle("NV LOW LIGHT BOOST", "EXPOSURE $exposureMin..$exposureMax")
-                Button(
-                    onClick = { lowLightBoost = !lowLightBoost },
-                    enabled = cameraReady,
-                ) {
-                    Text(
-                        text = if (lowLightBoost) "BOOST ON — TAP TO RESET" else "ENABLE LOW LIGHT BOOST",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = Color.White,
-                    )
-                }
-                Spacer(Modifier.height(6.dp))
-                TextButton(
-                    onClick = { torchOn = !torchOn },
-                    enabled = cameraReady,
-                ) {
-                    Text(
-                        text = if (torchOn) "TORCH ON" else "TORCH OFF",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = if (torchOn) ReProbeColors.Warning else ReProbeColors.Crimson,
-                    )
-                }
-            }
-
-            CameraMode.NIR_UVC -> {
-                SectionTitle("NIR / UVC", "LIVE LUMINANCE")
-                ResultPanel(
-                    lines = listOf(
-                        String.format(Locale.US, "LUMINANCE AVG: %.1f / 255", luminance.average),
-                        String.format(Locale.US, "LUMINANCE PEAK: %.1f / 255", luminance.peak),
-                        "UVC EXTERNAL CAMERA: ${if (externalAvailable) "AVAILABLE" else "NOT EXPOSED"}",
-                        "Thermal feed uses the UVC / EXTERNAL lens when Android exposes it.",
-                    ),
-                )
-                Spacer(Modifier.height(6.dp))
-                LuminanceBar(stats = luminance)
-            }
-
-            CameraMode.PWM_VIEWER -> {
-                SectionTitle("PWM / LED VIEWER", "FRAME-RATE LIMITED")
-                PwmWaveform(
-                    points = pwmPoints,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(120.dp),
-                )
-                Spacer(Modifier.height(4.dp))
-                Text(
-                    text = "Samples: ${pwmPoints.size} · latest avg ${String.format(Locale.US, "%.1f", luminance.average)} / peak ${String.format(Locale.US, "%.1f", luminance.peak)}",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = ReProbeColors.TextSecondary,
-                )
-            }
-        }
+        CameraModeControls(
+            mode = mode,
+            cameraReady = cameraReady,
+            zoom = zoom,
+            onZoomChange = { zoom = it },
+            torchOn = torchOn,
+            onToggleTorch = { torchOn = !torchOn },
+            lowLightBoost = lowLightBoost,
+            onToggleBoost = { lowLightBoost = !lowLightBoost },
+            exposureMin = exposureMin,
+            exposureMax = exposureMax,
+            ocrText = ocrText,
+            barcodeValues = barcodeValues,
+            luminance = luminance,
+            pwmPoints = pwmPoints,
+            externalAvailable = externalAvailable,
+        )
 
         Spacer(Modifier.height(14.dp))
         Text(
@@ -443,6 +488,109 @@ fun CameraScreen(modifier: Modifier = Modifier) {
             style = MaterialTheme.typography.labelSmall,
             color = ReProbeColors.TextSecondary,
         )
+    }
+}
+
+
+@Composable
+private fun CameraModeControls(
+    mode: CameraMode,
+    cameraReady: Boolean,
+    zoom: Float,
+    onZoomChange: (Float) -> Unit,
+    torchOn: Boolean,
+    onToggleTorch: () -> Unit,
+    lowLightBoost: Boolean,
+    onToggleBoost: () -> Unit,
+    exposureMin: Int,
+    exposureMax: Int,
+    ocrText: String,
+    barcodeValues: List<String>,
+    luminance: LuminanceStats,
+    pwmPoints: List<Float>,
+    externalAvailable: Boolean,
+) {
+    when (mode) {
+        CameraMode.PCB_LOUPE -> {
+            SectionTitle("PCB LOUPE", "ZOOM ${(zoom * 100).toInt()}%")
+            Slider(
+                value = zoom,
+                onValueChange = onZoomChange,
+                valueRange = 0f..1f,
+            )
+            TextButton(onClick = onToggleTorch, enabled = cameraReady) {
+                Text(
+                    text = if (torchOn) "TORCH ON" else "TORCH OFF",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = if (torchOn) ReProbeColors.Warning else ReProbeColors.Crimson,
+                )
+            }
+        }
+
+        CameraMode.OCR_BARCODE -> {
+            SectionTitle("OCR / BARCODE", "ON-DEVICE")
+            ResultPanel(
+                lines = listOf(
+                    "TEXT: ${ocrText.ifBlank { "No text recognized yet." }}",
+                    "BARCODES: ${if (barcodeValues.isEmpty()) "None detected yet." else barcodeValues.joinToString(" | ")}",
+                ),
+            )
+        }
+
+        CameraMode.LOW_LIGHT -> {
+            SectionTitle("NV LOW LIGHT BOOST", "EXPOSURE $exposureMin..$exposureMax")
+            Button(
+                onClick = onToggleBoost,
+                enabled = cameraReady,
+            ) {
+                Text(
+                    text = if (lowLightBoost) "BOOST ON — TAP TO RESET" else "ENABLE LOW LIGHT BOOST",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = Color.White,
+                )
+            }
+            Spacer(Modifier.height(6.dp))
+            TextButton(
+                onClick = onToggleTorch,
+                enabled = cameraReady,
+            ) {
+                Text(
+                    text = if (torchOn) "TORCH ON" else "TORCH OFF",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = if (torchOn) ReProbeColors.Warning else ReProbeColors.Crimson,
+                )
+            }
+        }
+
+        CameraMode.NIR_UVC -> {
+            SectionTitle("NIR / UVC", "LIVE LUMINANCE")
+            ResultPanel(
+                lines = listOf(
+                    String.format(Locale.US, "LUMINANCE AVG: %.1f / 255", luminance.average),
+                    String.format(Locale.US, "LUMINANCE PEAK: %.1f / 255", luminance.peak),
+                    "UVC EXTERNAL CAMERA: ${if (externalAvailable) "AVAILABLE" else "NOT EXPOSED"}",
+                    "Thermal feed uses the UVC / EXTERNAL lens when Android exposes it.",
+                ),
+            )
+            Spacer(Modifier.height(6.dp))
+            LuminanceBar(stats = luminance)
+        }
+
+        CameraMode.PWM_VIEWER -> {
+            SectionTitle("PWM / LED VIEWER", "FRAME-RATE LIMITED")
+            PwmWaveform(
+                points = pwmPoints,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(120.dp),
+            )
+            Spacer(Modifier.height(4.dp))
+            Text(
+                text = "Samples: ${pwmPoints.size} · latest avg ${String.format(Locale.US, "%.1f", luminance.average)} / peak ${String.format(Locale.US, "%.1f", luminance.peak)}",
+                style = MaterialTheme.typography.labelSmall,
+                color = ReProbeColors.TextSecondary,
+            )
+        }
     }
 }
 
