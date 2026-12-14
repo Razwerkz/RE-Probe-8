@@ -1,17 +1,22 @@
 package com.redline.reprobe8.ui
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
@@ -20,11 +25,14 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.redline.reprobe8.llm.DEFAULT_LLM_BASE_URL
 import com.redline.reprobe8.llmBaseUrlValidationError
 import com.redline.reprobe8.normalizeLlmBaseUrl
@@ -34,8 +42,10 @@ import com.redline.reprobe8.plugin.theme.ReProbeColors
 @Composable
 fun SettingsSheet(
     currentBaseUrl: String,
+    tetherRunning: Boolean,
     onDismiss: () -> Unit,
     onSave: (String) -> Unit,
+    onToggleTethering: () -> Unit,
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     var text by remember(currentBaseUrl) { mutableStateOf(currentBaseUrl) }
@@ -51,6 +61,7 @@ fun SettingsSheet(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
+                .verticalScroll(rememberScrollState())
                 .padding(horizontal = 20.dp)
                 .padding(bottom = 24.dp),
         ) {
@@ -129,6 +140,59 @@ fun SettingsSheet(
             Spacer(Modifier.height(8.dp))
             Text(
                 text = "Cleartext HTTP is permitted only for 127.0.0.1 and localhost. Health checks poll every 5 seconds while the app is foregrounded.",
+                style = MaterialTheme.typography.labelSmall,
+                color = ReProbeColors.TextSecondary,
+            )
+
+            Spacer(Modifier.height(20.dp))
+            Text(
+                text = "PC TETHERING // LOOPBACK BRIDGE",
+                style = MaterialTheme.typography.labelSmall,
+                color = ReProbeColors.Crimson,
+            )
+            Spacer(Modifier.height(6.dp))
+            Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = if (tetherRunning) "RUNNING on 127.0.0.1:8090" else "STOPPED",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = if (tetherRunning) ReProbeColors.Online else ReProbeColors.TextSecondary,
+                    )
+                    Text(
+                        text = "Loopback only; reachable from a PC through adb forward.",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = ReProbeColors.TextSecondary,
+                    )
+                }
+                Spacer(Modifier.padding(horizontal = 4.dp))
+                Button(onClick = onToggleTethering) {
+                    Text(
+                        text = if (tetherRunning) "STOP" else "START",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = Color.White,
+                    )
+                }
+            }
+            Spacer(Modifier.height(8.dp))
+            Surface(
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(6.dp),
+                color = ReProbeColors.Charcoal,
+                border = BorderStroke(1.dp, ReProbeColors.Border),
+            ) {
+                Text(
+                    text = "On your PC:\nadb forward tcp:8090 tcp:8090\ncurl http://127.0.0.1:8090/health\ncurl http://127.0.0.1:8090/snapshot",
+                    style = MaterialTheme.typography.labelSmall.copy(
+                        fontFamily = FontFamily.Monospace,
+                        lineHeight = 16.sp,
+                    ),
+                    color = ReProbeColors.TextSecondary,
+                    modifier = Modifier.padding(10.dp),
+                )
+            }
+            Spacer(Modifier.height(6.dp))
+            Text(
+                text = "/snapshot returns the current compact Self-Diag ProbeReport JSON. No LAN interface is bound.",
                 style = MaterialTheme.typography.labelSmall,
                 color = ReProbeColors.TextSecondary,
             )

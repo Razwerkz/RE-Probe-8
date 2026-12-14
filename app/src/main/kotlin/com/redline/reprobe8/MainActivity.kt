@@ -21,6 +21,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.redline.reprobe8.data.SettingsRepository
 import com.redline.reprobe8.bluetooth.BluetoothPlugin
+import com.redline.reprobe8.camera.CameraPlugin
 import com.redline.reprobe8.hacking.HackingPlugin
 import com.redline.reprobe8.inference.InferencePlugin
 import com.redline.reprobe8.network.NetworkPlugin
@@ -30,7 +31,10 @@ import com.redline.reprobe8.llm.LlmClient
 import com.redline.reprobe8.llm.ServerStatus
 import com.redline.reprobe8.plugin.ProbeMode
 import com.redline.reprobe8.plugin.SafetyMode
+import com.redline.reprobe8.selfdiag.HostTelemetryCollector
 import com.redline.reprobe8.selfdiag.SelfDiagPlugin
+import com.redline.reprobe8.selfdiag.buildSelfDiagReport
+import com.redline.reprobe8.tether.TetherServer
 import com.redline.reprobe8.usb.UsbPlugin
 import com.redline.reprobe8.ui.HomeGridScreen
 import com.redline.reprobe8.ui.ModeDetailScreen
@@ -81,12 +85,27 @@ fun ReProbeApp(isUnfolded: Boolean) {
             hackingPlugin = HackingPlugin(),
             networkPlugin = NetworkPlugin(),
             bluetoothPlugin = BluetoothPlugin(),
+            cameraPlugin = CameraPlugin(),
         )
     }
     val pluginsByMode = remember(plugins) { plugins.associateBy { it.mode } }
     var selectedModeName by rememberSaveable { mutableStateOf<String?>(null) }
     var showSettings by rememberSaveable { mutableStateOf(false) }
+    var tetherRunning by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
+    val tetherServer = remember(context) {
+        TetherServer(
+            port = 8090,
+            snapshotProvider = {
+                runCatching {
+                    buildSelfDiagReport(HostTelemetryCollector(context).collect()).toCompactPromptJson()
+                }.getOrElse { """{"error":"snapshot unavailable"}""" }
+            },
+        )
+    }
+    DisposableEffect(tetherServer) {
+        onDispose { tetherServer.stop() }
+    }
 
     val selectedPlugin = selectedModeName?.let { pluginsByMode[ProbeMode.valueOf(it)] }
     val sendToInference: (String) -> Unit = { prompt ->
@@ -116,10 +135,19 @@ fun ReProbeApp(isUnfolded: Boolean) {
     if (showSettings) {
         SettingsSheet(
             currentBaseUrl = llmBaseUrl,
+            tetherRunning = tetherRunning,
             onDismiss = { showSettings = false },
             onSave = { url ->
                 scope.launch { settingsRepository.setLlmBaseUrl(url) }
                 showSettings = false
+            },
+            onToggleTethering = {
+                tetherRunning = if (tetherRunning) {
+                    tetherServer.stop()
+                    false
+                } else {
+                    tetherServer.start()
+                }
             },
         )
     }

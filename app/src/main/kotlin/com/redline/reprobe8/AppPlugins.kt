@@ -67,8 +67,6 @@ fun llmBaseUrlValidationError(raw: String): String? {
     }
 }
 
-private const val CAMERA_SCOPE =
-    "PCB loupe, OCR/barcode capture, NV Low Light Boost, NIR emitter detector / UVC thermal feed, PWM/LED signal viewer."
 private const val RE_SCOPE =
     "Hex/binary/struct teardown workbench with an REA MCP bridge."
 
@@ -92,11 +90,12 @@ fun defaultPlugins(
     hackingPlugin: ProbePlugin,
     networkPlugin: ProbePlugin,
     bluetoothPlugin: ProbePlugin,
+    cameraPlugin: ProbePlugin,
 ): List<ProbePlugin> = listOf(
     usbPlugin,
     networkPlugin,
     bluetoothPlugin,
-    StubPlugin(ProbeMode.CAMERA, CAMERA_SCOPE),
+    cameraPlugin,
     selfDiagPlugin,
     hackingPlugin,
     StubPlugin(ProbeMode.RE, RE_SCOPE),

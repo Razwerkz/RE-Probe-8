@@ -57,6 +57,8 @@ dependencies {
     implementation(project(":feature:usb"))
     implementation(project(":feature:network"))
     implementation(project(":feature:bluetooth"))
+    implementation(project(":feature:camera"))
+    implementation(project(":core:tether"))
     implementation(project(":feature:hacking"))
 
     implementation(libs.androidx.core.ktx)

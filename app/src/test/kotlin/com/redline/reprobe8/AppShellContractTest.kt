@@ -1,6 +1,7 @@
 package com.redline.reprobe8
 
 import com.redline.reprobe8.bluetooth.BluetoothPlugin
+import com.redline.reprobe8.camera.CameraPlugin
 import com.redline.reprobe8.hacking.HackingPlugin
 import com.redline.reprobe8.inference.InferencePlugin
 import com.redline.reprobe8.llm.ChatRequest
@@ -35,6 +36,7 @@ class AppShellContractTest {
         hackingPlugin = HackingPlugin(),
         networkPlugin = NetworkPlugin(),
         bluetoothPlugin = BluetoothPlugin(),
+        cameraPlugin = CameraPlugin(),
     )
 
     @Test
@@ -46,7 +48,7 @@ class AppShellContractTest {
     }
 
     @Test
-    fun `usb network bluetooth self-diag hacking and inference are active and two are stubs`() {
+    fun `all modes except re are active and re is the only stub`() {
         val plugins = plugins()
 
         val active = plugins.filter { it.status == PluginStatus.ACTIVE }.map { it.mode }
@@ -55,6 +57,7 @@ class AppShellContractTest {
                 ProbeMode.USB,
                 ProbeMode.NETWORK,
                 ProbeMode.BLUETOOTH,
+                ProbeMode.CAMERA,
                 ProbeMode.SELF_DIAG,
                 ProbeMode.HACKING,
                 ProbeMode.INFERENCE,
@@ -63,13 +66,7 @@ class AppShellContractTest {
         )
 
         val stubs = plugins.filter { it.status == PluginStatus.STUB }
-        assertEquals(
-            listOf(
-                ProbeMode.CAMERA,
-                ProbeMode.RE,
-            ),
-            stubs.map { it.mode },
-        )
+        assertEquals(listOf(ProbeMode.RE), stubs.map { it.mode })
         stubs.forEach { stub ->
             assertTrue("${stub.mode.label} must display its planned scope", stub.summary.isNotBlank())
         }
@@ -88,6 +85,11 @@ class AppShellContractTest {
         assertEquals(PluginStatus.ACTIVE, bluetooth.status)
         assertTrue(bluetooth.requiredPermissions.contains(DeclaredPermissions.BLUETOOTH_SCAN))
         assertTrue(bluetooth.summary.isNotBlank())
+
+        val camera = plugins.first { it.mode == ProbeMode.CAMERA }
+        assertEquals(PluginStatus.ACTIVE, camera.status)
+        assertEquals(listOf(DeclaredPermissions.CAMERA), camera.requiredPermissions)
+        assertTrue(camera.summary.isNotBlank())
 
         val hacking = plugins.first { it.mode == ProbeMode.HACKING }
         assertEquals(PluginStatus.ACTIVE, hacking.status)
