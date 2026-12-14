@@ -9,9 +9,12 @@ import com.redline.reprobe8.llm.ChatMessage
 import com.redline.reprobe8.llm.ChatRequest
 import com.redline.reprobe8.llm.ChatStreamEvent
 import com.redline.reprobe8.llm.ContextTrimmer
+import com.redline.reprobe8.llm.GEMINI_NANO_MODEL_ID
 import com.redline.reprobe8.llm.LlmClientApi
 import com.redline.reprobe8.llm.LlmFunctionCall
+import com.redline.reprobe8.llm.LOCAL_LLM_PROVIDER_INFO
 import com.redline.reprobe8.llm.LlmModel
+import com.redline.reprobe8.llm.LlmProviderInfo
 import com.redline.reprobe8.llm.LlmToolCall
 import com.redline.reprobe8.llm.ServerStatus
 import kotlinx.coroutines.flow.Flow
@@ -27,6 +30,7 @@ class HackingAgentTest {
 
     private class ScriptedClient(
         private val script: ArrayDeque<List<ChatStreamEvent>>,
+        override val providerInfo: LlmProviderInfo = LOCAL_LLM_PROVIDER_INFO,
     ) : LlmClientApi {
         val requests = mutableListOf<ChatRequest>()
         var failWith: Exception? = null
@@ -526,5 +530,93 @@ class HackingAgentTest {
         val noTools = HackingAgent(failing, toolbox).run(approvedSession(), "x", {}, { true })
         assertTrue(noTools.contains("No agent tools"))
         assertFalse(toolbox.toolSpecs().isNotEmpty())
+    }
+
+    @Test
+    fun `nano provider uses model id and tighter tool result caps`() = runTest {
+        val executed = mutableListOf<Map<String, String>>()
+        val big = "B".repeat(5000)
+        val nanoInfo = LlmProviderInfo(
+            id = "gemini-nano",
+            label = "Gemini Nano (AICore)",
+            activeModelId = GEMINI_NANO_MODEL_ID,
+            contextLimitTokens = 4096,
+            toolCallingSupported = true,
+        )
+        val client = ScriptedClient(
+            ArrayDeque(
+                listOf(
+                    listOf(toolCall("selfdiag.snapshot")),
+                    text("done"),
+                ),
+            ),
+            providerInfo = nanoInfo,
+        )
+        val logs = mutableListOf<String>()
+        val agent = HackingAgent(
+            client,
+            AgentToolbox(listOf(tool("selfdiag.snapshot", executed = executed, result = big))),
+        )
+
+        val result = agent.run(approvedSession(), "summarize readiness", { logs += it }, { true })
+
+        assertEquals("done", result)
+        assertEquals(GEMINI_NANO_MODEL_ID, client.requests[0].model)
+        assertEquals(GEMINI_NANO_MODEL_ID, client.requests[1].model)
+        assertTrue(logs.any { it.contains("asking gemini-nano") })
+        val toolMessage = client.requests[1].messages.last().content
+        assertTrue(toolMessage.startsWith("B".repeat(1500)))
+        assertTrue(toolMessage.contains("truncated 3500 chars"))
+        assertTrue(toolMessage.length < 1600)
+    }
+
+    @Test
+    fun `nano provider trims oversized objective to input budget`() = runTest {
+        val nanoInfo = LlmProviderInfo(
+            id = "gemini-nano",
+            label = "Gemini Nano (AICore)",
+            activeModelId = GEMINI_NANO_MODEL_ID,
+            contextLimitTokens = 4096,
+            toolCallingSupported = true,
+        )
+        val client = ScriptedClient(ArrayDeque(listOf(text("ok"))), providerInfo = nanoInfo)
+        val agent = HackingAgent(
+            client,
+            AgentToolbox(listOf(tool("selfdiag.snapshot", executed = mutableListOf()))),
+        )
+
+        val result = agent.run(approvedSession(), "x".repeat(50_000), {}, { true })
+
+        assertEquals("ok", result)
+        val sent = client.requests.single()
+        assertEquals(GEMINI_NANO_MODEL_ID, sent.model)
+        assertTrue(ContextTrimmer.estimateTokens(sent.messages) <= 4096 - 1024 - 512)
+        assertTrue(sent.messages.first().content.contains("authorized security workbench agent"))
+    }
+
+    @Test
+    fun `provider without tool calling refuses the run before any request`() = runTest {
+        val executed = mutableListOf<Map<String, String>>()
+        val client = ScriptedClient(
+            script = ArrayDeque(emptyList()),
+            providerInfo = LlmProviderInfo(
+                id = "gemini-nano",
+                label = "Gemini Nano (AICore)",
+                activeModelId = GEMINI_NANO_MODEL_ID,
+                contextLimitTokens = 4096,
+                toolCallingSupported = false,
+            ),
+        )
+        val agent = HackingAgent(
+            client,
+            AgentToolbox(listOf(tool("selfdiag.snapshot", executed = executed))),
+        )
+
+        val result = agent.run(approvedSession(), "run", {}, { true })
+
+        assertTrue(result.contains("tool calling"))
+        assertTrue(result.contains("Settings"))
+        assertTrue(client.requests.isEmpty())
+        assertTrue(executed.isEmpty())
     }
 }

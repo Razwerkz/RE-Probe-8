@@ -91,6 +91,7 @@ fun InferenceScreen(
     ) {
         InferenceControls(
             state = state,
+            providerLabel = client.providerInfo.label,
             onSelectModel = viewModel::selectModel,
             onRefreshModels = viewModel::refreshModels,
             onSelectMaxTokens = viewModel::selectMaxTokens,
@@ -130,6 +131,7 @@ fun InferenceScreen(
 @Composable
 private fun InferenceControls(
     state: InferenceUiState,
+    providerLabel: String,
     onSelectModel: (String) -> Unit,
     onRefreshModels: () -> Unit,
     onSelectMaxTokens: (Int) -> Unit,
@@ -144,6 +146,12 @@ private fun InferenceControls(
                 .fillMaxWidth()
                 .padding(horizontal = 12.dp, vertical = 10.dp),
         ) {
+            Text(
+                text = "PROVIDER // $providerLabel",
+                style = MaterialTheme.typography.labelSmall,
+                color = ReProbeColors.TextSecondary,
+            )
+            Spacer(Modifier.height(6.dp))
             Row(verticalAlignment = Alignment.CenterVertically) {
                 ModelPicker(
                     state = state,
@@ -256,7 +264,7 @@ private fun ModelPicker(
             Column(modifier = Modifier.weight(1f)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text(
-                        text = selected.id,
+                        text = selected.displayName ?: selected.id,
                         style = MaterialTheme.typography.labelMedium,
                         color = ReProbeColors.TextPrimary,
                         maxLines = 1,
@@ -291,7 +299,7 @@ private fun ModelPicker(
                     text = {
                         Column {
                             Text(
-                                text = model.id,
+                                text = model.displayName ?: model.id,
                                 style = MaterialTheme.typography.labelMedium,
                                 color = ReProbeColors.TextPrimary,
                             )

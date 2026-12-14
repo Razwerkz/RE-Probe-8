@@ -5,6 +5,7 @@ import com.redline.reprobe8.llm.ChatRequest
 import com.redline.reprobe8.llm.ChatStreamEvent
 import com.redline.reprobe8.llm.ContextTrimmer
 import com.redline.reprobe8.llm.FALLBACK_MODELS
+import com.redline.reprobe8.llm.GEMINI_NANO_MODEL_ID
 import com.redline.reprobe8.llm.LlmClientApi
 import com.redline.reprobe8.llm.LlmModel
 import com.redline.reprobe8.llm.ModelLoadStatus
@@ -339,6 +340,52 @@ class InferenceViewModelTest {
         val assistant = state.messages.last()
         assertEquals(ChatRole.ASSISTANT, assistant.role)
         assertTrue(assistant.error!!.contains("500"))
+    }
+
+    @Test
+    fun `nano model shows 4k context label and trims to 4k budget`() = runTest(testDispatcher) {
+        val client = FakeLlmClient().apply {
+            modelsResult = listOf(
+                LlmModel(
+                    id = GEMINI_NANO_MODEL_ID,
+                    contextLimit = 4096,
+                    status = ModelLoadStatus.LOADED,
+                    displayName = "Gemini Nano (AICore)",
+                ),
+            )
+            streamFactory = {
+                flowOf(
+                    ChatStreamEvent.ContentDelta("ok"),
+                    ChatStreamEvent.Completed(
+                        finishReason = "stop",
+                        contentChars = 2,
+                        reasoningChars = 0,
+                        truncated = false,
+                    ),
+                )
+            }
+        }
+        val viewModel = InferenceViewModel(client)
+        advanceUntilIdle()
+        var state = viewModel.uiState.value
+        assertEquals(GEMINI_NANO_MODEL_ID, state.selectedModelId)
+        assertEquals("Gemini Nano (AICore)", state.selectedModel.displayName)
+
+        viewModel.sendMessage("Hello")
+        advanceUntilIdle()
+        state = viewModel.uiState.value
+        assertTrue(state.contextUsageLabel.endsWith(" / 4k"))
+
+        for (i in 0 until 8) {
+            viewModel.sendMessage("u$i:" + "a".repeat(2000))
+            advanceUntilIdle()
+        }
+        val lastRequest = client.requests.last()
+        assertEquals(GEMINI_NANO_MODEL_ID, lastRequest.model)
+        assertTrue(
+            ContextTrimmer.estimateTokens(lastRequest.messages) <=
+                ContextTrimmer.safeContextBudgetFor(GEMINI_NANO_MODEL_ID),
+        )
     }
 
     private class FakeLlmClient : LlmClientApi {

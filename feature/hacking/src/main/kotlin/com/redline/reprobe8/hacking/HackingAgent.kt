@@ -7,14 +7,18 @@ import com.redline.reprobe8.llm.ChatMessage
 import com.redline.reprobe8.llm.ChatRequest
 import com.redline.reprobe8.llm.ChatStreamEvent
 import com.redline.reprobe8.llm.ContextTrimmer
+import com.redline.reprobe8.llm.LOCAL_TOOL_MODEL_ID
 import com.redline.reprobe8.llm.LlmClientApi
 import com.redline.reprobe8.llm.LlmToolCall
 import kotlinx.coroutines.CancellationException
 
-const val HACKING_AGENT_MODEL_ID = "Qwen3.5-4B-IQ4_NL"
+const val HACKING_AGENT_MODEL_ID = LOCAL_TOOL_MODEL_ID
 private const val MAX_AGENT_ROUNDS = 3
-private const val MAX_TOOL_RESULT_CHARS = 6_000
-private const val MAX_ROUND_TOOL_RESULT_CHARS = 12_000
+private const val AGENT_MAX_TOKENS = 1024
+private const val LARGE_CONTEXT_TOOL_RESULT_CHARS = 6_000
+private const val LARGE_CONTEXT_ROUND_RESULT_CHARS = 12_000
+private const val SMALL_CONTEXT_TOOL_RESULT_CHARS = 1_500
+private const val SMALL_CONTEXT_ROUND_RESULT_CHARS = 3_500
 private const val MAX_TOOL_CALLS_PER_ROUND = 8
 
 data class AgentApprovalRequest(
@@ -49,6 +53,25 @@ class HackingAgent(
         )
         val tools = toolbox.toolSpecs()
         if (tools.isEmpty()) return "No agent tools are available."
+        val provider = client.providerInfo
+        if (!provider.toolCallingSupported) {
+            return "${provider.label} does not support tool calling on this device; switch provider to Auto or Local server in Settings."
+        }
+        val modelId = provider.activeModelId
+        val smallContext = provider.contextLimitTokens < 8192
+        val maxToolResultChars = if (smallContext) {
+            SMALL_CONTEXT_TOOL_RESULT_CHARS
+        } else {
+            LARGE_CONTEXT_TOOL_RESULT_CHARS
+        }
+        val maxRoundToolResultChars = if (smallContext) {
+            SMALL_CONTEXT_ROUND_RESULT_CHARS
+        } else {
+            LARGE_CONTEXT_ROUND_RESULT_CHARS
+        }
+        val toolSchemaReserve = if (provider.contextLimitTokens <= 4096) 512 else 1024
+        val inputBudgetTokens = (provider.contextLimitTokens - AGENT_MAX_TOKENS - toolSchemaReserve)
+            .coerceAtLeast(512)
         var finalText = ""
 
         for (round in 1..MAX_AGENT_ROUNDS) {
@@ -57,11 +80,11 @@ class HackingAgent(
                 onLog(message)
                 return message
             }
-            onLog("ROUND $round // asking $HACKING_AGENT_MODEL_ID")
+            onLog("ROUND $round // asking $modelId")
             val request = ChatRequest(
-                model = HACKING_AGENT_MODEL_ID,
-                messages = trimForModel(messages),
-                maxTokens = 1024,
+                model = modelId,
+                messages = trimForModel(messages, modelId, inputBudgetTokens),
+                maxTokens = AGENT_MAX_TOKENS,
                 tools = tools,
             )
             var content = ""
@@ -106,7 +129,7 @@ class HackingAgent(
                 onLog("AGENT // ${content.trim().take(300)}")
             }
 
-            var roundResultBudget = MAX_ROUND_TOOL_RESULT_CHARS
+            var roundResultBudget = maxRoundToolResultChars
             for ((callIndex, call) in toolCalls.withIndex()) {
                 val tool = toolbox.find(call.function.name)
                 val resultText = if (tool == null) {
@@ -155,7 +178,7 @@ class HackingAgent(
                         }
                     }
                 }
-                val (capped, consumed) = capToolResultForModel(resultText, roundResultBudget)
+                val (capped, consumed) = capToolResultForModel(resultText, roundResultBudget, maxToolResultChars)
                 roundResultBudget = (roundResultBudget - consumed).coerceAtLeast(0)
                 messages += ChatMessage.tool(call.id, capped)
             }
@@ -168,11 +191,15 @@ class HackingAgent(
         return finalText
     }
 
-    private fun capToolResultForModel(text: String, remainingBudget: Int): Pair<String, Int> {
+    private fun capToolResultForModel(
+        text: String,
+        remainingBudget: Int,
+        maxToolResultChars: Int,
+    ): Pair<String, Int> {
         if (remainingBudget <= 0) {
             return "[tool result omitted: per-round output limit reached]" to 0
         }
-        val limit = minOf(MAX_TOOL_RESULT_CHARS, remainingBudget)
+        val limit = minOf(maxToolResultChars, remainingBudget)
         if (text.length <= limit) return text to text.length
         val omitted = text.length - limit
         return (text.take(limit) + "\n… [truncated $omitted chars]") to limit
@@ -182,8 +209,11 @@ class HackingAgent(
      * Keeps tool-call groups atomic while trimming history for the 16k context,
      * so an assistant tool_calls message is never separated from its tool replies.
      */
-    private fun trimForModel(messages: List<ChatMessage>): List<ChatMessage> {
-        val budget = ContextTrimmer.safeContextBudgetFor(HACKING_AGENT_MODEL_ID)
+    private fun trimForModel(
+        messages: List<ChatMessage>,
+        modelId: String,
+        budget: Int,
+    ): List<ChatMessage> {
         if (ContextTrimmer.estimateTokens(messages) <= budget) return messages.toList()
         val system = messages.takeWhile { it.role == ChatMessage.ROLE_SYSTEM }
         val rest = messages.drop(system.size)
@@ -215,7 +245,7 @@ class HackingAgent(
             }
         }
         val rebuilt = system + listOfNotNull(objective) + kept.flatten()
-        return ContextTrimmer.trim(rebuilt, HACKING_AGENT_MODEL_ID, budget)
+        return ContextTrimmer.trim(rebuilt, modelId, budget)
     }
 
     private suspend fun executeTool(

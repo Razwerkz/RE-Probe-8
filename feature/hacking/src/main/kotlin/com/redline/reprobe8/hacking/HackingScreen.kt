@@ -72,6 +72,7 @@ fun HackingScreen(client: LlmClientApi, modifier: Modifier = Modifier) {
     val catalog = remember(context) { loadSkillCatalog(context) }
     val toolbox = remember(context) { AgentToolbox.forDevice(context) }
     val registry = toolbox.registry
+    val providerInfo = client.providerInfo
     val agent = remember(client, toolbox) { HackingAgent(client, toolbox) }
     val scope = rememberCoroutineScope()
 
@@ -117,7 +118,7 @@ fun HackingScreen(client: LlmClientApi, modifier: Modifier = Modifier) {
                     color = ReProbeColors.TextPrimary,
                 )
             }
-            StatusPill("SCOPED / APPROVAL GATED", ReProbeColors.Online)
+            StatusPill(providerInfo.label.uppercase(), ReProbeColors.Online)
         }
 
         Spacer(Modifier.height(10.dp))
@@ -254,12 +255,20 @@ fun HackingScreen(client: LlmClientApi, modifier: Modifier = Modifier) {
         }
 
         Spacer(Modifier.height(18.dp))
-        SectionTitle("AGENT", "QWEN3.5-4B · TOOL CALLING")
+        SectionTitle("AGENT", "${providerInfo.label.uppercase()} · TOOL CALLING")
         Text(
-            text = "Local Qwen3.5-4B plans up to 3 tool rounds. Read-only tools execute inside an approved engagement; active tools pause for a one-time approval on every call. Out-of-scope targets are denied.",
+            text = "${providerInfo.label} plans up to 3 tool rounds. Read-only tools execute inside an approved engagement; active tools pause for a one-time approval on every call. Out-of-scope targets are denied.",
             style = MaterialTheme.typography.bodySmall,
             color = ReProbeColors.TextSecondary,
         )
+        if (!providerInfo.toolCallingSupported) {
+            Spacer(Modifier.height(6.dp))
+            Text(
+                text = "⚠ ${providerInfo.label} tool calling is not available on this device. Switch provider to Auto or Local server in Settings → Gemini Nano (AICore).",
+                style = MaterialTheme.typography.labelSmall,
+                color = ReProbeColors.Warning,
+            )
+        }
         Spacer(Modifier.height(8.dp))
         OutlinedTextField(
             value = objective,
@@ -286,6 +295,9 @@ fun HackingScreen(client: LlmClientApi, modifier: Modifier = Modifier) {
             onClick = {
                 val activeSession = session
                 when {
+                    !providerInfo.toolCallingSupported ->
+                        agentError = "${providerInfo.label} tool calling is not available on this device; switch provider in Settings."
+
                     activeSession == null -> agentError = "Create a scoped engagement first."
                     activeSession.status != EngagementStatus.APPROVED ->
                         agentError = "Approve the engagement before running the agent."
@@ -326,7 +338,7 @@ fun HackingScreen(client: LlmClientApi, modifier: Modifier = Modifier) {
                     }
                 }
             },
-            enabled = !agentRunning,
+            enabled = !agentRunning && providerInfo.toolCallingSupported,
         ) {
             Text(
                 text = if (agentRunning) "AGENT RUNNING…" else "RUN AGENT",
