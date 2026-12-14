@@ -303,18 +303,11 @@ private fun ModeCard(
                 .fillMaxSize()
                 .padding(12.dp),
         ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Text(
-                    text = "%02d".format(index),
-                    style = MaterialTheme.typography.labelSmall,
-                    color = ReProbeColors.TextSecondary,
-                )
-                Spacer(Modifier.weight(1f))
-                PluginStatusBadge(plugin.status)
-            }
+            Text(
+                text = "%02d".format(index),
+                style = MaterialTheme.typography.labelSmall,
+                color = ReProbeColors.TextSecondary,
+            )
             Spacer(Modifier.height(if (isUnfolded) 10.dp else 7.dp))
             Text(
                 text = plugin.mode.label,
