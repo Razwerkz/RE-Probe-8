@@ -1,0 +1,483 @@
+package com.redline.reprobe8.re
+
+import android.content.Context
+import android.net.Uri
+import android.provider.OpenableColumns
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.Button
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.redline.reprobe8.plugin.theme.ReProbeColors
+import com.redline.reprobe8.rea.McpResult
+import com.redline.reprobe8.rea.McpTool
+import com.redline.reprobe8.rea.ReaMcpClient
+import java.io.InputStream
+import java.util.Locale
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+
+private const val MAX_FILE_BYTES = 2 * 1024 * 1024
+
+@Composable
+fun ReScreen(modifier: Modifier = Modifier) {
+    val context = LocalContext.current.applicationContext
+    val scope = rememberCoroutineScope()
+
+    var fileName by remember { mutableStateOf<String?>(null) }
+    var analysis by remember { mutableStateOf<ReAnalysis?>(null) }
+    var truncated by remember { mutableStateOf(false) }
+    var error by remember { mutableStateOf<String?>(null) }
+    var isReading by remember { mutableStateOf(false) }
+    var tab by rememberSaveable { mutableStateOf("HEX") }
+
+    val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) {
+            fileName = displayName(context, uri)
+            isReading = true
+            error = null
+            scope.launch {
+                runCatching {
+                    withContext(Dispatchers.IO) {
+                        val read = readLimited(context.contentResolver.openInputStream(uri), MAX_FILE_BYTES)
+                        val bytes = read.first
+                        analysis = ReEngine.analyze(bytes)
+                        truncated = read.second
+                    }
+                }.onFailure { failure ->
+                    error = "READ FAILED // ${failure.message ?: failure::class.simpleName}"
+                    analysis = null
+                }
+                isReading = false
+            }
+        }
+    }
+
+    var reaEndpoint by rememberSaveable { mutableStateOf("http://127.0.0.1:8765/mcp") }
+    var reaClient by remember { mutableStateOf<ReaMcpClient?>(null) }
+    var reaTools by remember { mutableStateOf<List<McpTool>>(emptyList()) }
+    var reaStatus by remember { mutableStateOf("NOT CONNECTED") }
+    var reaOutput by remember { mutableStateOf<String?>(null) }
+    var reaBusy by remember { mutableStateOf(false) }
+
+    fun connectRea() {
+        if (reaBusy) return
+        reaBusy = true
+        reaOutput = null
+        reaStatus = "CONNECTING…"
+        val client = ReaMcpClient(reaEndpoint.trim())
+        reaClient = client
+        scope.launch {
+            val result = withContext(Dispatchers.IO) { client.connect() }
+            when (result) {
+                is McpResult.Success -> {
+                    reaTools = result.value
+                    reaStatus = "CONNECTED · ${result.value.size} TOOLS"
+                }
+                is McpResult.Failure -> {
+                    reaTools = emptyList()
+                    reaStatus = "FAILED"
+                    reaOutput = result.message
+                }
+            }
+            reaBusy = false
+        }
+    }
+
+    fun callReaTool(tool: McpTool) {
+        val client = reaClient ?: return
+        if (reaBusy) return
+        reaBusy = true
+        reaOutput = "CALLING ${tool.name}…"
+        scope.launch {
+            val result = withContext(Dispatchers.IO) { client.callTool(tool.name, "{}") }
+            reaOutput = when (result) {
+                is McpResult.Success -> result.value
+                is McpResult.Failure -> result.message
+            }
+            reaBusy = false
+        }
+    }
+
+    Column(
+        modifier = modifier
+            .fillMaxSize()
+            .background(ReProbeColors.Charcoal)
+            .verticalScroll(rememberScrollState())
+            .padding(16.dp),
+    ) {
+        Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = "RE WORKBENCH",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = ReProbeColors.Crimson,
+                )
+                Spacer(Modifier.height(3.dp))
+                Text(
+                    text = "Hex / struct teardown + REA bridge",
+                    style = MaterialTheme.typography.titleMedium,
+                    color = ReProbeColors.TextPrimary,
+                )
+            }
+            StatusPill("LOCAL / READ-ONLY", ReProbeColors.Online)
+        }
+
+        Spacer(Modifier.height(10.dp))
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            StatusPill("SAF FILE PICKER", ReProbeColors.Crimson)
+            StatusPill("OPTIONAL REA MCP", ReProbeColors.TextSecondary)
+        }
+        Spacer(Modifier.height(8.dp))
+        Text(
+            text = "Files are read into memory up to 2 MiB and never modified or uploaded. REA runs on a paired PC and is reached only through loopback / adb forward.",
+            style = MaterialTheme.typography.bodySmall,
+            color = ReProbeColors.TextSecondary,
+        )
+
+        Spacer(Modifier.height(14.dp))
+        Button(
+            onClick = { picker.launch(arrayOf("*/*")) },
+            enabled = !isReading,
+        ) {
+            Text(
+                text = if (isReading) "READING…" else "OPEN BINARY / FILE",
+                style = MaterialTheme.typography.labelMedium,
+                color = Color.White,
+            )
+        }
+        if (error != null) {
+            Spacer(Modifier.height(6.dp))
+            Text(
+                text = error ?: "",
+                style = MaterialTheme.typography.labelSmall,
+                color = ReProbeColors.Danger,
+            )
+        }
+
+        analysis?.let { current ->
+            Spacer(Modifier.height(14.dp))
+            Surface(
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(8.dp),
+                color = ReProbeColors.Steel,
+                border = BorderStroke(1.dp, ReProbeColors.Border),
+            ) {
+                Column(modifier = Modifier.padding(12.dp)) {
+                    Text(
+                        text = fileName ?: "selected file",
+                        style = MaterialTheme.typography.titleMedium,
+                        color = ReProbeColors.TextPrimary,
+                    )
+                    Spacer(Modifier.height(3.dp))
+                    Text(
+                        text = "SIZE ${current.size} BYTES${if (truncated) " (TRUNCATED TO 2 MiB)" else ""}",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = ReProbeColors.TextSecondary,
+                    )
+                    Text(
+                        text = current.magic?.let { "${it.name} · ${it.description}" } ?: "UNKNOWN MAGIC · generic header teardown",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = if (current.magic != null) ReProbeColors.Online else ReProbeColors.Warning,
+                    )
+                }
+            }
+            Spacer(Modifier.height(8.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                listOf("HEX", "STRUCT", "STRINGS").forEach { candidate ->
+                    ChoiceChip(
+                        text = candidate,
+                        selected = tab == candidate,
+                        onClick = { tab = candidate },
+                    )
+                }
+            }
+            Spacer(Modifier.height(8.dp))
+            Surface(
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(8.dp),
+                color = ReProbeColors.Steel,
+                border = BorderStroke(1.dp, ReProbeColors.Border),
+            ) {
+                Column(modifier = Modifier.padding(10.dp)) {
+                    when (tab) {
+                        "STRUCT" -> {
+                            Text(
+                                text = "STRUCT TEARDOWN // ${current.structFields.size} FIELDS",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = ReProbeColors.Crimson,
+                            )
+                            Spacer(Modifier.height(5.dp))
+                            if (current.structFields.isEmpty()) {
+                                Text("No structured fields parsed.", style = labelMono(), color = ReProbeColors.TextSecondary)
+                            } else {
+                                current.structFields.forEach { field ->
+                                    Text(
+                                        text = String.format(
+                                            Locale.US,
+                                            "0x%08X  %2d  %-18s = %s",
+                                            field.offset,
+                                            field.size,
+                                            field.name,
+                                            field.value,
+                                        ),
+                                        style = labelMono(),
+                                        color = ReProbeColors.TextSecondary,
+                                    )
+                                }
+                            }
+                        }
+                        "STRINGS" -> {
+                            Text(
+                                text = "ASCII STRINGS // ${current.strings.size}",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = ReProbeColors.Crimson,
+                            )
+                            Spacer(Modifier.height(5.dp))
+                            if (current.strings.isEmpty()) {
+                                Text("No printable ASCII strings >= 4 bytes.", style = labelMono(), color = ReProbeColors.TextSecondary)
+                            } else {
+                                current.strings.forEach { value ->
+                                    Text(
+                                        text = value,
+                                        style = labelMono(),
+                                        color = ReProbeColors.TextSecondary,
+                                    )
+                                }
+                            }
+                        }
+                        else -> {
+                            Text(
+                                text = "HEX DUMP // first ${minOf(current.size, 2048)} bytes",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = ReProbeColors.Crimson,
+                            )
+                            Spacer(Modifier.height(5.dp))
+                            if (current.hexLines.isEmpty()) {
+                                Text("File is empty.", style = labelMono(), color = ReProbeColors.TextSecondary)
+                            } else {
+                                current.hexLines.forEach { line ->
+                                    Text(
+                                        text = line,
+                                        style = labelMono(),
+                                        color = ReProbeColors.TextSecondary,
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        Spacer(Modifier.height(18.dp))
+        SectionTitle("REA MCP BRIDGE", if (reaBusy) "BUSY" else "STREAMABLE HTTP")
+        OutlinedTextField(
+            value = reaEndpoint,
+            onValueChange = {
+                reaEndpoint = it
+                reaStatus = "NOT CONNECTED"
+                reaTools = emptyList()
+                reaClient = null
+            },
+            modifier = Modifier.fillMaxWidth(),
+            singleLine = true,
+            label = { Text("REA MCP ENDPOINT", style = MaterialTheme.typography.labelSmall) },
+        )
+        Spacer(Modifier.height(6.dp))
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+            Button(onClick = { connectRea() }, enabled = !reaBusy) {
+                Text("CONNECT & LIST TOOLS", style = MaterialTheme.typography.labelSmall, color = Color.White)
+            }
+            Text(
+                text = reaStatus,
+                style = MaterialTheme.typography.labelSmall,
+                color = if (reaStatus.startsWith("CONNECTED")) ReProbeColors.Online else ReProbeColors.TextSecondary,
+            )
+        }
+        Spacer(Modifier.height(6.dp))
+        Text(
+            text = "On your PC: npx -y rea-agents@7.0.0 mcp --http --port 8765 · adb forward tcp:8765 tcp:8765. Loopback only.",
+            style = MaterialTheme.typography.labelSmall,
+            color = ReProbeColors.TextSecondary,
+        )
+        if (reaTools.isNotEmpty()) {
+            Spacer(Modifier.height(8.dp))
+            reaTools.forEach { tool ->
+                Surface(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(vertical = 3.dp),
+                    shape = RoundedCornerShape(6.dp),
+                    color = ReProbeColors.Steel,
+                    border = BorderStroke(1.dp, ReProbeColors.Border),
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 10.dp, vertical = 7.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = tool.name,
+                                style = MaterialTheme.typography.labelMedium,
+                                color = ReProbeColors.TextPrimary,
+                            )
+                            if (tool.description.isNotBlank()) {
+                                Text(
+                                    text = tool.description,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = ReProbeColors.TextSecondary,
+                                    maxLines = 2,
+                                )
+                            }
+                        }
+                        TextButton(onClick = { callReaTool(tool) }, enabled = !reaBusy) {
+                            Text(
+                                text = "CALL",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = ReProbeColors.Crimson,
+                            )
+                        }
+                    }
+                }
+            }
+        }
+        reaOutput?.let { output ->
+            Spacer(Modifier.height(8.dp))
+            Surface(
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(8.dp),
+                color = ReProbeColors.Steel,
+                border = BorderStroke(1.dp, ReProbeColors.Border),
+            ) {
+                Text(
+                    text = output,
+                    style = labelMono(),
+                    color = ReProbeColors.TextSecondary,
+                    modifier = Modifier.padding(10.dp),
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun labelMono() = MaterialTheme.typography.labelSmall.copy(
+    fontFamily = FontFamily.Monospace,
+    lineHeight = 16.sp,
+)
+
+@Composable
+private fun SectionTitle(title: String, detail: String) {
+    Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+        Text(
+            text = title,
+            style = MaterialTheme.typography.labelSmall,
+            color = ReProbeColors.Crimson,
+        )
+        Spacer(Modifier.weight(1f))
+        Text(
+            text = detail,
+            style = MaterialTheme.typography.labelSmall,
+            color = ReProbeColors.TextSecondary,
+        )
+    }
+    Spacer(Modifier.height(7.dp))
+}
+
+@Composable
+private fun ChoiceChip(text: String, selected: Boolean, onClick: () -> Unit) {
+    Surface(
+        shape = RoundedCornerShape(5.dp),
+        color = if (selected) ReProbeColors.Crimson else ReProbeColors.Charcoal,
+        border = BorderStroke(1.dp, if (selected) ReProbeColors.Crimson else ReProbeColors.Border),
+        modifier = Modifier.clickable(onClick = onClick),
+    ) {
+        Text(
+            text = text,
+            style = MaterialTheme.typography.labelSmall,
+            color = if (selected) Color.White else ReProbeColors.TextSecondary,
+            modifier = Modifier.padding(horizontal = 9.dp, vertical = 6.dp),
+        )
+    }
+}
+
+@Composable
+private fun StatusPill(text: String, color: Color) {
+    Surface(
+        shape = RoundedCornerShape(4.dp),
+        color = color.copy(alpha = 0.10f),
+        border = BorderStroke(1.dp, color.copy(alpha = 0.55f)),
+    ) {
+        Text(
+            text = text,
+            style = MaterialTheme.typography.labelSmall,
+            color = color,
+            fontSize = 9.sp,
+            modifier = Modifier.padding(horizontal = 7.dp, vertical = 4.dp),
+        )
+    }
+}
+
+private fun displayName(context: Context, uri: Uri): String {
+    val queried = runCatching {
+        context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { cursor ->
+            if (cursor.moveToFirst()) cursor.getString(0) else null
+        }
+    }.getOrNull()
+    return queried ?: uri.lastPathSegment ?: "selected file"
+}
+
+private fun readLimited(input: InputStream?, maxBytes: Int): Pair<ByteArray, Boolean> {
+    if (input == null) return ByteArray(0) to false
+    input.use { stream ->
+        val buffer = ByteArray(16 * 1024)
+        val collected = java.io.ByteArrayOutputStream()
+        var total = 0
+        while (total <= maxBytes) {
+            val remaining = (maxBytes + 1) - total
+            if (remaining <= 0) break
+            val read = stream.read(buffer, 0, minOf(buffer.size, remaining))
+            if (read < 0) break
+            collected.write(buffer, 0, read)
+            total += read
+        }
+        val all = collected.toByteArray()
+        return if (all.size > maxBytes) all.copyOf(maxBytes) to true else all to false
+    }
+}

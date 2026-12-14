@@ -221,6 +221,8 @@ class InferenceViewModel(private val client: LlmClientApi) : ViewModel() {
             try {
                 client.streamChat(request).collect { event ->
                     when (event) {
+                        is ChatStreamEvent.ToolCallDelta -> Unit
+
                         is ChatStreamEvent.ReasoningDelta -> updateAssistant(assistantId) { message ->
                             message.copy(reasoning = message.reasoning + event.text)
                         }
