@@ -55,7 +55,6 @@ fun BluetoothScreen(modifier: Modifier = Modifier) {
     val context = LocalContext.current.applicationContext
     val engine = remember(context) { BleProbeEngine(context) }
     val scope = rememberCoroutineScope()
-    val throttle = remember { BleScanThrottle() }
 
     fun hasAllPermissions(): Boolean = BLE_PERMISSIONS.all { permission ->
         ContextCompat.checkSelfPermission(context, permission) == PackageManager.PERMISSION_GRANTED
@@ -88,7 +87,6 @@ fun BluetoothScreen(modifier: Modifier = Modifier) {
     }
 
     var throttleRevision by remember { mutableIntStateOf(0) }
-    var throttleMessage by remember { mutableStateOf<String?>(null) }
     var isScanning by remember { mutableStateOf(false) }
     var isExploring by remember { mutableStateOf(false) }
     var scanOutcome by remember { mutableStateOf<BleScanOutcome?>(null) }
@@ -153,18 +151,18 @@ fun BluetoothScreen(modifier: Modifier = Modifier) {
                 enabled = !isScanning && !isExploring,
                 onClick = {
                     withPermissions {
-                        val now = SystemClock.elapsedRealtime()
-                        if (!throttle.tryAcquire(now)) {
-                            val waitSeconds = (throttle.retryAfterMs(now) + 999L) / 1000L
-                            throttleMessage = "THROTTLE GUARD // 4 scans per 30s — wait ${waitSeconds}s before the next scan."
-                            throttleRevision += 1
-                        } else {
-                            throttleMessage = null
-                            throttleRevision += 1
+                        if (!isScanning && !isExploring) {
                             isScanning = true
                             scanOutcome = null
                             scope.launch {
-                                scanOutcome = engine.scanBle(5_000L)
+                                val outcome = try {
+                                    engine.scanBle(5_000L)
+                                } catch (error: Exception) {
+                                    BleScanOutcome.Failure(
+                                        error.message ?: error::class.simpleName ?: "BLE scan failed.",
+                                    )
+                                }
+                                scanOutcome = outcome
                                 isScanning = false
                                 throttleRevision += 1
                             }
@@ -179,20 +177,11 @@ fun BluetoothScreen(modifier: Modifier = Modifier) {
                 )
             }
             Spacer(Modifier.width(10.dp))
-            val remaining = throttle.remainingStarts(SystemClock.elapsedRealtime())
+            val remaining = BleScanGuard.remainingStarts(SystemClock.elapsedRealtime())
             Text(
                 text = "STARTS LEFT IN WINDOW: $remaining",
                 style = MaterialTheme.typography.labelSmall,
                 color = if (remaining == 0) ReProbeColors.Warning else ReProbeColors.TextSecondary,
-            )
-        }
-
-        throttleMessage?.let { message ->
-            Spacer(Modifier.height(6.dp))
-            Text(
-                text = message,
-                style = MaterialTheme.typography.labelSmall,
-                color = ReProbeColors.Warning,
             )
         }
 
@@ -233,6 +222,30 @@ fun BluetoothScreen(modifier: Modifier = Modifier) {
                         style = MaterialTheme.typography.bodySmall,
                         color = ReProbeColors.TextSecondary,
                     )
+                }
+            }
+
+            is BleScanOutcome.Throttled -> {
+                val waitSeconds = (outcome.retryAfterMs + 999L) / 1000L
+                Surface(
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(8.dp),
+                    color = ReProbeColors.Steel,
+                    border = BorderStroke(1.dp, ReProbeColors.Warning.copy(alpha = 0.6f)),
+                ) {
+                    Column(modifier = Modifier.padding(12.dp)) {
+                        Text(
+                            text = "THROTTLE GUARD // 4 scans per 30s",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = ReProbeColors.Warning,
+                        )
+                        Spacer(Modifier.height(4.dp))
+                        Text(
+                            text = "Wait ${waitSeconds}s before the next BLE scan.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = ReProbeColors.TextSecondary,
+                        )
+                    }
                 }
             }
 

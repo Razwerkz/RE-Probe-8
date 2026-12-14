@@ -32,6 +32,24 @@ class BleModelsTest {
     }
 
     @Test
+    fun `process wide scan guard persists across callers and resets only after window`() {
+        BleScanGuard.resetForTest()
+        try {
+            assertTrue(BleScanGuard.tryAcquire(0L))
+            assertTrue(BleScanGuard.tryAcquire(1_000L))
+            assertTrue(BleScanGuard.tryAcquire(2_000L))
+            assertTrue(BleScanGuard.tryAcquire(3_000L))
+            assertFalse(BleScanGuard.tryAcquire(4_000L))
+            assertTrue(BleScanGuard.retryAfterMs(4_000L) > 0L)
+            assertEquals(0, BleScanGuard.remainingStarts(4_000L))
+            assertTrue(BleScanGuard.tryAcquire(30_000L))
+        } finally {
+            BleScanGuard.resetForTest()
+            assertEquals(4, BleScanGuard.remainingStarts(0L))
+        }
+    }
+
+    @Test
     fun `gatt names resolve standard uuid aliases and fallbacks`() {
         assertEquals("Generic Access", GattNames.serviceName("00001800-0000-1000-8000-00805f9b34fb"))
         assertEquals("Battery Service", GattNames.serviceName("0000180F-0000-1000-8000-00805F9B34FB"))

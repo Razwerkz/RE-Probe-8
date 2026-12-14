@@ -12,7 +12,6 @@ import java.net.InetAddress
 import java.net.InetSocketAddress
 import java.net.Socket
 import java.net.SocketTimeoutException
-import java.security.cert.X509Certificate
 import java.util.Locale
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
@@ -80,26 +79,17 @@ class NetworkProbeEngine(private val context: Context) {
                 .build()
             try {
                 client.newCall(request).execute().use { response ->
-                    val lines = mutableListOf(
-                        "URL: $url",
-                        "Status: HTTP ${response.code} ${response.message}",
-                        "Protocol: ${response.protocol}",
+                    val headers = listOf("server", "content-type", "content-length", "allow", "location")
+                        .mapNotNull { name -> response.header(name)?.let { value -> name to value } }
+                    val lines = NetworkResponseFormatter.formatHttpResponse(
+                        url = url.toString(),
+                        code = response.code,
+                        message = response.message,
+                        protocol = response.protocol.toString(),
+                        headers = headers,
+                        handshake = response.handshake,
+                        scheme = url.scheme,
                     )
-                    listOf("server", "content-type", "content-length", "allow", "location").forEach { name ->
-                        response.header(name)?.let { lines += "$name: $it" }
-                    }
-                    val handshake = response.handshake
-                    if (handshake != null) {
-                        lines += "TLS: ${handshake.tlsVersion} / ${handshake.cipherSuite}"
-                        val certificate = handshake.peerCertificates.firstOrNull() as? X509Certificate
-                        if (certificate != null) {
-                            lines += "Subject: ${certificate.subjectDN.name}"
-                            lines += "Issuer: ${certificate.issuerDN.name}"
-                            lines += "Valid until: ${certificate.notAfter}"
-                        }
-                    } else if (url.scheme == "https") {
-                        lines += "TLS: no peer certificate"
-                    }
                     ProbeResult.Success("HTTP / TLS PROBE", lines)
                 }
             } catch (error: Exception) {

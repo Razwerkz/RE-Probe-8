@@ -39,6 +39,25 @@ class BleScanThrottle(
     }
 }
 
+/** Process-wide BLE scan rate limit: navigating away cannot reset the 4-per-30s window. */
+object BleScanGuard {
+    private var throttle = BleScanThrottle()
+
+    @Synchronized
+    fun tryAcquire(nowMs: Long): Boolean = throttle.tryAcquire(nowMs)
+
+    @Synchronized
+    fun retryAfterMs(nowMs: Long): Long = throttle.retryAfterMs(nowMs)
+
+    @Synchronized
+    fun remainingStarts(nowMs: Long): Int = throttle.remainingStarts(nowMs)
+
+    @Synchronized
+    internal fun resetForTest() {
+        throttle = BleScanThrottle()
+    }
+}
+
 object GattNames {
     private val services: Map<String, String> = mapOf(
         "1800" to "Generic Access",
@@ -113,6 +132,7 @@ data class BleScanResult(
 sealed interface BleScanOutcome {
     data class Success(val result: BleScanResult) : BleScanOutcome
     data class Failure(val message: String) : BleScanOutcome
+    data class Throttled(val retryAfterMs: Long) : BleScanOutcome
 }
 
 sealed interface BleGattOutcome {

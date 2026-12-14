@@ -48,10 +48,13 @@ class BleProbeEngine(private val context: Context) {
         }
         val scanner = adapter.bluetoothLeScanner
             ?: return BleScanOutcome.Failure("BLE scanner is unavailable.")
+        val started = SystemClock.elapsedRealtime()
+        if (!BleScanGuard.tryAcquire(started)) {
+            return BleScanOutcome.Throttled(BleScanGuard.retryAfterMs(started))
+        }
         val found = LinkedHashMap<String, BleScanDevice>()
         val completed = AtomicBoolean(false)
         val handler = Handler(Looper.getMainLooper())
-        val started = SystemClock.elapsedRealtime()
         return suspendCancellableCoroutine { continuation ->
             var finishRunnable: Runnable? = null
             val callback = object : ScanCallback() {
