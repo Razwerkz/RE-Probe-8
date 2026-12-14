@@ -1,10 +1,20 @@
 package com.redline.reprobe8
 
+import com.redline.reprobe8.inference.InferencePlugin
+import com.redline.reprobe8.llm.ChatRequest
+import com.redline.reprobe8.llm.ChatStreamEvent
 import com.redline.reprobe8.llm.DEFAULT_LLM_BASE_URL
+import com.redline.reprobe8.llm.LlmClientApi
+import com.redline.reprobe8.llm.LlmModel
 import com.redline.reprobe8.llm.ServerStatus
+import com.redline.reprobe8.plugin.DeclaredPermissions
 import com.redline.reprobe8.plugin.PluginStatus
 import com.redline.reprobe8.plugin.ProbeMode
+import com.redline.reprobe8.plugin.ProbePlugin
 import com.redline.reprobe8.plugin.SafetyMode
+import com.redline.reprobe8.selfdiag.SelfDiagPlugin
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.emptyFlow
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -12,9 +22,14 @@ import org.junit.Test
 
 class AppShellContractTest {
 
+    private fun plugins(): List<ProbePlugin> = defaultPlugins(
+        inferencePlugin = InferencePlugin(NoopLlmClient),
+        selfDiagPlugin = SelfDiagPlugin(),
+    )
+
     @Test
     fun `default plugins cover all eight modes in roadmap order`() {
-        val plugins = defaultPlugins()
+        val plugins = plugins()
 
         assertEquals(8, plugins.size)
         assertEquals(ProbeMode.entries.toList(), plugins.map { it.mode })
@@ -22,7 +37,7 @@ class AppShellContractTest {
 
     @Test
     fun `inference and self-diag are active and remaining six are stubs with planned scope`() {
-        val plugins = defaultPlugins()
+        val plugins = plugins()
 
         val active = plugins.filter { it.status == PluginStatus.ACTIVE }.map { it.mode }
         assertEquals(listOf(ProbeMode.SELF_DIAG, ProbeMode.INFERENCE), active)
@@ -44,8 +59,12 @@ class AppShellContractTest {
         }
 
         val inference = plugins.first { it.mode == ProbeMode.INFERENCE }
-        assertTrue(inference.requiredPermissions.contains("android.permission.USE_LOOPBACK_INTERFACE"))
+        assertTrue(inference.requiredPermissions.contains(DeclaredPermissions.USE_LOOPBACK_INTERFACE))
         assertTrue(inference.summary.isNotBlank())
+
+        val selfDiag = plugins.first { it.mode == ProbeMode.SELF_DIAG }
+        assertEquals(DeclaredPermissions.ALL, selfDiag.requiredPermissions)
+        assertTrue(selfDiag.summary.isNotBlank())
     }
 
     @Test
@@ -75,5 +94,13 @@ class AppShellContractTest {
         assertFalse(isValidLlmBaseUrl("ftp://127.0.0.1/v1"))
         assertFalse(isValidLlmBaseUrl("not a url"))
         assertFalse(isValidLlmBaseUrl("http://"))
+    }
+
+    private object NoopLlmClient : LlmClientApi {
+        override fun healthFlow(pollIntervalMs: Long): Flow<ServerStatus> = emptyFlow()
+        override suspend fun checkHealth(): ServerStatus = ServerStatus.OFFLINE
+        override suspend fun fetchModels(): List<LlmModel> = emptyList()
+        override fun streamChat(request: ChatRequest): Flow<ChatStreamEvent> = emptyFlow()
+        override fun close() = Unit
     }
 }

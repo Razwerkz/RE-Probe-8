@@ -27,8 +27,8 @@ data class ProbeReport(
      */
     fun toCompactPromptJson(): String = compactJson.encodeToString(this)
 
-    private companion object {
-        val compactJson = Json {
+    companion object {
+        private val compactJson = Json {
             encodeDefaults = false
             explicitNulls = false
         }
