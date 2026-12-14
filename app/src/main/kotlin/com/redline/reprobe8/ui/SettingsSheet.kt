@@ -1,6 +1,8 @@
 package com.redline.reprobe8.ui
 
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -31,9 +33,13 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.redline.reprobe8.llm.DEFAULT_LLM_BASE_URL
+import com.redline.reprobe8.llm.LlmProviderMode
+import com.redline.reprobe8.nano.NanoFeatureStatus
+import com.redline.reprobe8.nano.NanoModelState
 import com.redline.reprobe8.llmBaseUrlValidationError
 import com.redline.reprobe8.normalizeLlmBaseUrl
 import com.redline.reprobe8.plugin.theme.ReProbeColors
@@ -42,6 +48,12 @@ import com.redline.reprobe8.plugin.theme.ReProbeColors
 @Composable
 fun SettingsSheet(
     currentBaseUrl: String,
+    providerMode: LlmProviderMode,
+    effectiveProviderLabel: String,
+    nanoState: NanoModelState,
+    onSelectProviderMode: (LlmProviderMode) -> Unit,
+    onDownloadNano: () -> Unit,
+    onRefreshNano: () -> Unit,
     tetherRunning: Boolean,
     tetherError: String? = null,
     onDismiss: () -> Unit,
@@ -67,13 +79,134 @@ fun SettingsSheet(
                 .padding(bottom = 24.dp),
         ) {
             Text(
-                text = "SETTINGS // LOCAL LLM",
+                text = "SETTINGS // ON-DEVICE MODEL",
                 style = MaterialTheme.typography.labelSmall,
                 color = ReProbeColors.Crimson,
             )
             Spacer(Modifier.height(10.dp))
             Text(
-                text = "LLM server base URL",
+                text = "LLM provider",
+                style = MaterialTheme.typography.titleMedium,
+                color = ReProbeColors.TextPrimary,
+            )
+            Spacer(Modifier.height(4.dp))
+            Text(
+                text = "Auto prefers Gemini Nano through AICore when available, otherwise llama.cpp in Termux. Explicit modes never silently switch providers.",
+                style = MaterialTheme.typography.bodySmall,
+                color = ReProbeColors.TextSecondary,
+            )
+            Spacer(Modifier.height(10.dp))
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                ProviderChip(
+                    text = "AUTO",
+                    selected = providerMode == LlmProviderMode.AUTO,
+                    onClick = { onSelectProviderMode(LlmProviderMode.AUTO) },
+                    modifier = Modifier.weight(1f),
+                )
+                ProviderChip(
+                    text = "GEMINI NANO",
+                    selected = providerMode == LlmProviderMode.GEMINI_NANO,
+                    onClick = { onSelectProviderMode(LlmProviderMode.GEMINI_NANO) },
+                    modifier = Modifier.weight(1f),
+                )
+                ProviderChip(
+                    text = "LOCAL SERVER",
+                    selected = providerMode == LlmProviderMode.LOCAL_SERVER,
+                    onClick = { onSelectProviderMode(LlmProviderMode.LOCAL_SERVER) },
+                    modifier = Modifier.weight(1f),
+                )
+            }
+            Spacer(Modifier.height(6.dp))
+            Text(
+                text = "Effective: $effectiveProviderLabel",
+                style = MaterialTheme.typography.labelMedium,
+                color = ReProbeColors.TextPrimary,
+            )
+            Spacer(Modifier.height(10.dp))
+            Surface(
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(8.dp),
+                color = ReProbeColors.Charcoal,
+                border = BorderStroke(1.dp, ReProbeColors.Border),
+            ) {
+                Column(modifier = Modifier.padding(11.dp)) {
+                    Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                        Text(
+                            text = "GEMINI NANO // ${nanoStatusLabel(nanoState)}",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = ReProbeColors.Crimson,
+                        )
+                        Spacer(Modifier.weight(1f))
+                        Text(
+                            text = "${nanoState.tokenLimit} tokens",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = ReProbeColors.TextSecondary,
+                        )
+                    }
+                    Spacer(Modifier.height(4.dp))
+                    Text(
+                        text = "Model: ${nanoState.baseModelName ?: "unknown"} · tool calling: " +
+                            if (nanoState.toolCallingSupported) "AVAILABLE" else "NOT AVAILABLE",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = if (nanoState.toolCallingSupported) ReProbeColors.Online else ReProbeColors.Warning,
+                    )
+                    if (nanoState.downloading) {
+                        Spacer(Modifier.height(4.dp))
+                        Text(
+                            text = downloadProgressLabel(nanoState),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = ReProbeColors.Warning,
+                        )
+                    }
+                    if (nanoState.error != null) {
+                        Spacer(Modifier.height(4.dp))
+                        Text(
+                            text = nanoState.error ?: "",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = ReProbeColors.Danger,
+                        )
+                    }
+                    Spacer(Modifier.height(6.dp))
+                    Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                        TextButton(onClick = onRefreshNano, enabled = !nanoState.downloading) {
+                            Text(
+                                text = "REFRESH",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = ReProbeColors.TextSecondary,
+                            )
+                        }
+                        Spacer(Modifier.weight(1f))
+                        if (nanoState.status == NanoFeatureStatus.DOWNLOADABLE && !nanoState.downloading) {
+                            Button(onClick = onDownloadNano) {
+                                Text(
+                                    text = "DOWNLOAD GEMINI NANO",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = Color.White,
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+            Spacer(Modifier.height(8.dp))
+            Text(
+                text = "Gemini Nano runs through Android AICore and is downloaded/updated by the system; RE Probe 8 never stores model files. Function calling is experimental and requires Gemini Nano 4.",
+                style = MaterialTheme.typography.labelSmall,
+                color = ReProbeColors.TextSecondary,
+            )
+
+            Spacer(Modifier.height(20.dp))
+            Text(
+                text = "LOCAL SERVER // LLAMA.CPP",
+                style = MaterialTheme.typography.labelSmall,
+                color = ReProbeColors.Crimson,
+            )
+            Spacer(Modifier.height(6.dp))
+            Text(
+                text = "Local server base URL",
                 style = MaterialTheme.typography.titleMedium,
                 color = ReProbeColors.TextPrimary,
             )
@@ -206,5 +339,50 @@ fun SettingsSheet(
                 color = ReProbeColors.TextSecondary,
             )
         }
+    }
+}
+
+@Composable
+private fun ProviderChip(
+    text: String,
+    selected: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    Surface(
+        modifier = modifier.clickable(onClick = onClick),
+        shape = RoundedCornerShape(6.dp),
+        color = if (selected) ReProbeColors.Crimson else ReProbeColors.Charcoal,
+        border = BorderStroke(1.dp, if (selected) ReProbeColors.Crimson else ReProbeColors.Border),
+    ) {
+        Text(
+            text = text,
+            style = MaterialTheme.typography.labelSmall,
+            color = if (selected) Color.White else ReProbeColors.TextSecondary,
+            textAlign = TextAlign.Center,
+            maxLines = 1,
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 4.dp, vertical = 9.dp),
+        )
+    }
+}
+
+private fun nanoStatusLabel(state: NanoModelState): String = when {
+    state.downloading -> "DOWNLOADING"
+    state.status == NanoFeatureStatus.AVAILABLE -> "AVAILABLE"
+    state.status == NanoFeatureStatus.DOWNLOADABLE -> "DOWNLOADABLE"
+    state.status == NanoFeatureStatus.DOWNLOADING -> "DOWNLOADING"
+    else -> "UNAVAILABLE"
+}
+
+private fun downloadProgressLabel(state: NanoModelState): String {
+    val downloaded = state.downloadedBytes ?: 0L
+    val total = state.totalBytes ?: 0L
+    return if (total > 0L) {
+        val percent = ((downloaded * 100L) / total).coerceIn(0L, 100L)
+        "Downloading $percent% ($downloaded / $total bytes)"
+    } else {
+        "Downloading… ($downloaded bytes)"
     }
 }

@@ -10,6 +10,9 @@ import com.redline.reprobe8.llm.ChatStreamEvent
 import com.redline.reprobe8.llm.DEFAULT_LLM_BASE_URL
 import com.redline.reprobe8.llm.LlmClientApi
 import com.redline.reprobe8.llm.LlmModel
+import com.redline.reprobe8.llm.LlmProviderKind
+import com.redline.reprobe8.llm.LlmProviderMode
+import com.redline.reprobe8.llm.ProviderSelection
 import com.redline.reprobe8.llm.ServerStatus
 import com.redline.reprobe8.plugin.DeclaredPermissions
 import com.redline.reprobe8.plugin.PluginStatus
@@ -156,5 +159,37 @@ class AppShellContractTest {
         override suspend fun fetchModels(): List<LlmModel> = emptyList()
         override fun streamChat(request: ChatRequest): Flow<ChatStreamEvent> = emptyFlow()
         override fun close() = Unit
+    }
+
+    @Test
+    fun `provider selection labels describe auto and explicit choices`() {
+        assertEquals(
+            "Auto → Gemini Nano (AICore)",
+            providerSelectionLabel(
+                LlmProviderMode.AUTO,
+                ProviderSelection(LlmProviderKind.GEMINI_NANO, LlmProviderKind.GEMINI_NANO),
+            ),
+        )
+        assertEquals(
+            "Auto → Local server (llama.cpp) (Gemini Nano unavailable)",
+            providerSelectionLabel(
+                LlmProviderMode.AUTO,
+                ProviderSelection(LlmProviderKind.LOCAL_SERVER, LlmProviderKind.LOCAL_SERVER),
+            ),
+        )
+        assertEquals(
+            "Gemini Nano (AICore)",
+            providerSelectionLabel(
+                LlmProviderMode.GEMINI_NANO,
+                ProviderSelection(LlmProviderKind.GEMINI_NANO, LlmProviderKind.GEMINI_NANO),
+            ),
+        )
+        assertEquals(
+            "Local server (llama.cpp)",
+            providerSelectionLabel(
+                LlmProviderMode.LOCAL_SERVER,
+                ProviderSelection(LlmProviderKind.LOCAL_SERVER, LlmProviderKind.LOCAL_SERVER),
+            ),
+        )
     }
 }

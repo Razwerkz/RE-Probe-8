@@ -2,6 +2,9 @@ package com.redline.reprobe8
 
 import androidx.compose.runtime.Composable
 import com.redline.reprobe8.llm.DEFAULT_LLM_BASE_URL
+import com.redline.reprobe8.llm.LlmProviderKind
+import com.redline.reprobe8.llm.LlmProviderMode
+import com.redline.reprobe8.llm.ProviderSelection
 import com.redline.reprobe8.llm.ServerStatus
 import com.redline.reprobe8.plugin.DeclaredPermissions
 import com.redline.reprobe8.plugin.PluginStatus
@@ -25,6 +28,17 @@ val DECLARED_APP_PERMISSIONS: List<String> = DeclaredPermissions.ALL
 fun llmStatusBanner(status: ServerStatus): String = when (status) {
     ServerStatus.ONLINE -> "Online"
     ServerStatus.OFFLINE -> "Server is off — enable the Local LLM tile"
+}
+
+fun providerSelectionLabel(mode: LlmProviderMode, selection: ProviderSelection): String = when (mode) {
+    LlmProviderMode.AUTO -> if (selection.inference == LlmProviderKind.GEMINI_NANO) {
+        "Auto → Gemini Nano (AICore)"
+    } else {
+        "Auto → Local server (llama.cpp) (Gemini Nano unavailable)"
+    }
+
+    LlmProviderMode.GEMINI_NANO -> "Gemini Nano (AICore)"
+    LlmProviderMode.LOCAL_SERVER -> "Local server (llama.cpp)"
 }
 
 fun safetyModeLabel(mode: SafetyMode): String = when (mode) {

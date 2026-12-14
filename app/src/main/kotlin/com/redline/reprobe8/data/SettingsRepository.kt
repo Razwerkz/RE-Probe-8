@@ -8,6 +8,7 @@ import androidx.datastore.preferences.core.emptyPreferences
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import com.redline.reprobe8.llm.DEFAULT_LLM_BASE_URL
+import com.redline.reprobe8.llm.LlmProviderMode
 import com.redline.reprobe8.normalizeLlmBaseUrl
 import java.io.IOException
 import kotlinx.coroutines.flow.Flow
@@ -29,6 +30,20 @@ class SettingsRepository(context: Context) {
             normalizeLlmBaseUrl(preferences[KEY_LLM_BASE_URL] ?: DEFAULT_LLM_BASE_URL)
         }
 
+    val llmProviderMode: Flow<LlmProviderMode> = appContext.reProbeSettingsDataStore.data
+        .catch { exception ->
+            if (exception is IOException) emit(emptyPreferences()) else throw exception
+        }
+        .map { preferences ->
+            LlmProviderMode.parseStored(preferences[KEY_LLM_PROVIDER_MODE])
+        }
+
+    suspend fun setLlmProviderMode(mode: LlmProviderMode) {
+        appContext.reProbeSettingsDataStore.edit { preferences ->
+            preferences[KEY_LLM_PROVIDER_MODE] = mode.name
+        }
+    }
+
     suspend fun setLlmBaseUrl(rawUrl: String) {
         val normalized = normalizeLlmBaseUrl(rawUrl)
         appContext.reProbeSettingsDataStore.edit { preferences ->
@@ -38,5 +53,6 @@ class SettingsRepository(context: Context) {
 
     private companion object {
         val KEY_LLM_BASE_URL = stringPreferencesKey("llm_base_url")
+        val KEY_LLM_PROVIDER_MODE = stringPreferencesKey("llm_provider_mode")
     }
 }

@@ -52,6 +52,7 @@ dependencies {
     implementation(project(":core:plugin-api"))
     implementation(project(":core:diagnostics"))
     implementation(project(":core:llm"))
+    implementation(project(":core:nano"))
     implementation(project(":feature:inference"))
     implementation(project(":feature:self-diag"))
     implementation(project(":feature:usb"))
