@@ -2,9 +2,9 @@ package com.redline.reprobe8
 
 import androidx.compose.runtime.Composable
 import com.redline.reprobe8.llm.DEFAULT_LLM_BASE_URL
-import com.redline.reprobe8.llm.GEMINI_NANO_MODEL_ID
 import com.redline.reprobe8.llm.LlmProviderAvailability
 import com.redline.reprobe8.llm.LlmProviderInfo
+import com.redline.reprobe8.llm.isGeminiNano
 import com.redline.reprobe8.llm.LlmProviderKind
 import com.redline.reprobe8.llm.LOCAL_LLM_PROVIDER_INFO
 import com.redline.reprobe8.llm.LlmProviderMode
@@ -34,18 +34,20 @@ fun llmStatusBanner(status: ServerStatus): String =
 
 fun llmStatusBanner(status: ServerStatus, providerInfo: LlmProviderInfo): String = when (status) {
     ServerStatus.ONLINE -> "Online"
-    ServerStatus.OFFLINE -> if (
-        providerInfo.id == "gemini-nano" || providerInfo.activeModelId == GEMINI_NANO_MODEL_ID
-    ) {
+    ServerStatus.OFFLINE -> if (providerInfo.isGeminiNano) {
         when (providerInfo.availability) {
             LlmProviderAvailability.DOWNLOADABLE -> "Gemini Nano is downloadable — open Settings to download"
             LlmProviderAvailability.DOWNLOADING -> "Gemini Nano is downloading — check Settings"
-            else -> "Gemini Nano is unavailable — check Settings"
+            LlmProviderAvailability.UNAVAILABLE, LlmProviderAvailability.AVAILABLE ->
+                "Gemini Nano is unavailable — check Settings"
         }
     } else {
         "Server is off — enable the Local LLM tile"
     }
 }
+
+fun llmProviderPrefix(providerInfo: LlmProviderInfo): String =
+    if (providerInfo.isGeminiNano) "GEMINI NANO //" else "LOCAL LLM //"
 
 fun providerSelectionLabel(mode: LlmProviderMode, selection: ProviderSelection): String = when (mode) {
     LlmProviderMode.AUTO -> if (selection.inference == LlmProviderKind.GEMINI_NANO) {

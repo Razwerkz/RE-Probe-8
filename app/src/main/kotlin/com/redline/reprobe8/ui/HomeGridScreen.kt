@@ -40,6 +40,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.redline.reprobe8.llm.LlmProviderInfo
+import com.redline.reprobe8.llm.isGeminiNano
 import com.redline.reprobe8.llm.ServerStatus
 import com.redline.reprobe8.plugin.PluginStatus
 import com.redline.reprobe8.plugin.ProbeMode
@@ -47,6 +48,7 @@ import com.redline.reprobe8.plugin.ProbePlugin
 import com.redline.reprobe8.plugin.SafetyMode
 import com.redline.reprobe8.safetyModeLabel
 import com.redline.reprobe8.llmStatusBanner
+import com.redline.reprobe8.llmProviderPrefix
 import com.redline.reprobe8.plugin.theme.ReProbeColors
 
 @Composable
@@ -161,7 +163,7 @@ private fun TelemetryTopStrip(
                 )
                 Spacer(Modifier.width(8.dp))
                 Text(
-                    text = "LOCAL LLM //",
+                    text = llmProviderPrefix(llmProviderInfo),
                     style = MaterialTheme.typography.labelSmall,
                     color = ReProbeColors.TextSecondary,
                 )
@@ -177,6 +179,7 @@ private fun TelemetryTopStrip(
                 TelemetryHeader(
                     serverStatus = serverStatus,
                     llmBaseUrl = llmBaseUrl,
+                    llmProviderInfo = llmProviderInfo,
                     activeCount = activeCount,
                 )
             }
@@ -204,6 +207,7 @@ private fun SafetyBadge(safetyMode: SafetyMode) {
 private fun TelemetryHeader(
     serverStatus: ServerStatus,
     llmBaseUrl: String,
+    llmProviderInfo: LlmProviderInfo,
     activeCount: Int,
 ) {
     Row(
@@ -213,16 +217,29 @@ private fun TelemetryHeader(
             .padding(horizontal = 20.dp, vertical = 12.dp),
         horizontalArrangement = Arrangement.spacedBy(20.dp),
     ) {
-        TelemetryReadout(
-            label = "LLM SERVER",
-            value = if (serverStatus == ServerStatus.ONLINE) "ONLINE" else "OFFLINE",
-            modifier = Modifier.weight(1f),
-        )
-        TelemetryReadout(
-            label = "BASE URL",
-            value = llmBaseUrl,
-            modifier = Modifier.weight(1.6f),
-        )
+        if (llmProviderInfo.isGeminiNano) {
+            TelemetryReadout(
+                label = "PROVIDER",
+                value = llmProviderInfo.label,
+                modifier = Modifier.weight(1.4f),
+            )
+            TelemetryReadout(
+                label = "MODEL",
+                value = llmProviderInfo.activeModelId,
+                modifier = Modifier.weight(1f),
+            )
+        } else {
+            TelemetryReadout(
+                label = "LLM SERVER",
+                value = if (serverStatus == ServerStatus.ONLINE) "ONLINE" else "OFFLINE",
+                modifier = Modifier.weight(1f),
+            )
+            TelemetryReadout(
+                label = "BASE URL",
+                value = llmBaseUrl,
+                modifier = Modifier.weight(1.6f),
+            )
+        }
         TelemetryReadout(
             label = "WORKBENCH",
             value = "8 MODES · $activeCount ACTIVE",

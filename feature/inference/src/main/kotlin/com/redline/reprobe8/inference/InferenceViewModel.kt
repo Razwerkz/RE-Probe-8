@@ -15,6 +15,7 @@ import com.redline.reprobe8.llm.GEMINI_NANO_MODEL_ID
 import com.redline.reprobe8.llm.LlmClientApi
 import com.redline.reprobe8.llm.LlmModel
 import com.redline.reprobe8.llm.LlmProviderInfo
+import com.redline.reprobe8.llm.isGeminiNano
 import com.redline.reprobe8.llm.isBelowRecommendedTokenFloor
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -86,7 +87,7 @@ private fun ChatRole.asChatRole(): String = when (this) {
 }
 
 private fun defaultModelsFor(providerInfo: LlmProviderInfo): List<LlmModel> =
-    if (providerInfo.id == "gemini-nano" || providerInfo.activeModelId == GEMINI_NANO_MODEL_ID) {
+    if (providerInfo.isGeminiNano) {
         listOf(
             LlmModel(
                 id = GEMINI_NANO_MODEL_ID,

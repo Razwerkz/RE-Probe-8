@@ -12,7 +12,9 @@ import com.redline.reprobe8.llm.LlmClientApi
 import com.redline.reprobe8.llm.LlmModel
 import com.redline.reprobe8.llm.GEMINI_NANO_MODEL_ID
 import com.redline.reprobe8.llm.LlmProviderAvailability
+import com.redline.reprobe8.llm.LOCAL_LLM_PROVIDER_INFO
 import com.redline.reprobe8.llm.LlmProviderInfo
+import com.redline.reprobe8.llm.isGeminiNano
 import com.redline.reprobe8.llm.LlmProviderKind
 import com.redline.reprobe8.llm.LlmProviderMode
 import com.redline.reprobe8.llm.ProviderSelection
@@ -162,6 +164,21 @@ class AppShellContractTest {
         override suspend fun fetchModels(): List<LlmModel> = emptyList()
         override fun streamChat(request: ChatRequest): Flow<ChatStreamEvent> = emptyFlow()
         override fun close() = Unit
+    }
+
+    @Test
+    fun `gemini nano provider helper and banner prefix are provider aware`() {
+        val nano = LlmProviderInfo(
+            id = "gemini-nano",
+            label = "Gemini Nano (AICore)",
+            activeModelId = GEMINI_NANO_MODEL_ID,
+            contextLimitTokens = 32768,
+            toolCallingSupported = true,
+        )
+        assertTrue(nano.isGeminiNano)
+        assertFalse(LOCAL_LLM_PROVIDER_INFO.isGeminiNano)
+        assertEquals("GEMINI NANO //", llmProviderPrefix(nano))
+        assertEquals("LOCAL LLM //", llmProviderPrefix(LOCAL_LLM_PROVIDER_INFO))
     }
 
     @Test

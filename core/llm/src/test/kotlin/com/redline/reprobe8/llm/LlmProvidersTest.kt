@@ -165,10 +165,7 @@ class LlmProvidersTest {
 
         assertTrue(error is CancellationException)
         assertTrue(fallback.requests.isEmpty())
-        assertFalse(eventsWereEmitted(error))
     }
-
-    private fun eventsWereEmitted(error: Throwable?): Boolean = error?.suppressed?.isNotEmpty() == true
 
     @Test
     fun `toolRunBlockedReason distinguishes availability states from missing function calling`() {

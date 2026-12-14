@@ -36,6 +36,9 @@ data class LlmProviderInfo(
     val availability: LlmProviderAvailability = LlmProviderAvailability.AVAILABLE,
 )
 
+val LlmProviderInfo.isGeminiNano: Boolean
+    get() = id == "gemini-nano" || activeModelId == GEMINI_NANO_MODEL_ID
+
 val LlmProviderInfo.toolRunBlockedReason: String?
     get() = when (availability) {
         LlmProviderAvailability.DOWNLOADABLE ->
