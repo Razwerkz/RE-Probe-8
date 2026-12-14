@@ -178,6 +178,72 @@ class UsbProbeEngine(private val context: Context) {
             }
         }
 
+    suspend fun rawTransfer(
+        device: UsbDevice,
+        endpointAddress: Int,
+        directionIn: Boolean,
+        payload: ByteArray,
+        timeoutMs: Int = 2_000,
+    ): ProbeResult = withContext(Dispatchers.IO) {
+        probe(device) { connection ->
+            val match = findEndpoint(device, endpointAddress)
+                ?: return@probe ProbeResult.Failure(
+                    "Endpoint 0x${endpointAddress.toString(16).uppercase()} was not found.",
+                )
+            val (usbInterface, endpoint) = match
+            val actualIn = endpoint.direction == UsbConstants.USB_DIR_IN
+            if (actualIn != directionIn) {
+                return@probe ProbeResult.Failure("Endpoint direction does not match the transfer request.")
+            }
+            if (endpoint.type != UsbConstants.USB_ENDPOINT_XFER_BULK &&
+                endpoint.type != UsbConstants.USB_ENDPOINT_XFER_INT
+            ) {
+                return@probe ProbeResult.Failure("Only bulk and interrupt endpoints are supported.")
+            }
+            if (!directionIn && payload.isEmpty()) {
+                return@probe ProbeResult.Failure("Raw OUT payload is empty.")
+            }
+            if (!connection.claimInterface(usbInterface, false)) {
+                return@probe ProbeResult.Failure("Could not claim interface ${usbInterface.id}.")
+            }
+            try {
+                val buffer = if (directionIn) ByteArray(payload.size.coerceIn(1, 65_536)) else payload
+                val transferred = connection.bulkTransfer(endpoint, buffer, buffer.size, timeoutMs)
+                if (transferred < 0) {
+                    ProbeResult.Failure("Raw transfer failed or timed out after ${timeoutMs}ms.")
+                } else if (directionIn) {
+                    ProbeResult.Success(
+                        title = "RAW ENDPOINT WORKBENCH",
+                        lines = listOf(
+                            "Interface: ${usbInterface.id}",
+                            "Endpoint: ${endpointLabel(endpoint)}",
+                            "Direction: IN",
+                            "Received: $transferred bytes",
+                            "Hex: ${buffer.copyOf(transferred).toHex()}",
+                        ),
+                    )
+                } else {
+                    ProbeResult.Success(
+                        title = "RAW ENDPOINT WORKBENCH",
+                        lines = listOf(
+                            "Interface: ${usbInterface.id}",
+                            "Endpoint: ${endpointLabel(endpoint)}",
+                            "Direction: OUT",
+                            "Sent: $transferred bytes",
+                            "Hex: ${payload.copyOf(transferred).toHex()}",
+                        ),
+                    )
+                }
+            } finally {
+                try {
+                    connection.releaseInterface(usbInterface)
+                } catch (_: Exception) {
+                    // The device may already be gone.
+                }
+            }
+        }
+    }
+
     private inline fun probe(
         device: UsbDevice,
         block: (UsbDeviceConnection) -> ProbeResult,
@@ -236,6 +302,20 @@ class UsbProbeEngine(private val context: Context) {
             attempts += 1
         }
         return if (offset == length) result else null
+    }
+
+    private fun findEndpoint(device: UsbDevice, address: Int): Pair<UsbInterface, UsbEndpoint>? {
+        for (configurationIndex in 0 until device.configurationCount) {
+            val configuration = runCatching { device.getConfiguration(configurationIndex) }.getOrNull() ?: continue
+            for (interfaceIndex in 0 until configuration.interfaceCount) {
+                val usbInterface = runCatching { configuration.getInterface(interfaceIndex) }.getOrNull() ?: continue
+                for (endpointIndex in 0 until usbInterface.endpointCount) {
+                    val endpoint = runCatching { usbInterface.getEndpoint(endpointIndex) }.getOrNull() ?: continue
+                    if (endpoint.address == address) return usbInterface to endpoint
+                }
+            }
+        }
+        return null
     }
 
     private fun findInterface(device: UsbDevice, classCode: Int): UsbInterface? {

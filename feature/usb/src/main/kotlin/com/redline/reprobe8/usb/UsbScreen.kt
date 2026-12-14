@@ -9,6 +9,7 @@ import android.hardware.usb.UsbDevice
 import android.hardware.usb.UsbManager
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -25,7 +26,9 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -70,6 +73,7 @@ fun UsbScreen(modifier: Modifier = Modifier) {
     var isScanning by remember { mutableStateOf(true) }
     var isProbing by remember { mutableStateOf(false) }
     var probeResult by remember { mutableStateOf<UsbProbeEngine.ProbeResult?>(null) }
+    var rawDialogDevice by remember { mutableStateOf<UsbDeviceDescriptor?>(null) }
 
     LaunchedEffect(collector, refreshToken) {
         isScanning = true
@@ -235,6 +239,7 @@ fun UsbScreen(modifier: Modifier = Modifier) {
                     onInquireMassStorage = {
                         runProbe(device.deviceId) { engine.inquireMassStorage(it) }
                     },
+                    onRawEndpoint = { rawDialogDevice = device },
                 )
                 Spacer(Modifier.height(10.dp))
             }
@@ -252,6 +257,24 @@ fun UsbScreen(modifier: Modifier = Modifier) {
 
     probeResult?.let { result ->
         ProbeResultDialog(result = result, onDismiss = { probeResult = null })
+    }
+
+    rawDialogDevice?.let { device ->
+        RawEndpointDialog(
+            device = device,
+            onDismiss = { rawDialogDevice = null },
+            onExecute = { endpoint, payload ->
+                rawDialogDevice = null
+                runProbe(device.deviceId) {
+                    engine.rawTransfer(
+                        device = it,
+                        endpointAddress = endpoint.address,
+                        directionIn = endpoint.direction.equals("IN", ignoreCase = true),
+                        payload = payload,
+                    )
+                }
+            },
+        )
     }
 }
 
@@ -308,6 +331,7 @@ private fun UsbDeviceCard(
     onCdcMonitor: () -> Unit,
     onHidMonitor: () -> Unit,
     onInquireMassStorage: () -> Unit,
+    onRawEndpoint: () -> Unit,
 ) {
     var expanded by rememberSaveable(device.deviceId) { mutableStateOf(true) }
     val endpointCount = device.configurations.sumOf { configuration ->
@@ -317,6 +341,7 @@ private fun UsbDeviceCard(
     val hasCdc = UsbClassRouter.findCdcDataInterface(device) != null
     val hasHid = UsbClassRouter.findHidInterface(device) != null
     val hasMassStorage = UsbClassRouter.findMassStorageInterface(device) != null
+    val hasRawEndpoint = rawEndpointOptions(device).isNotEmpty()
 
     Surface(
         modifier = Modifier.fillMaxWidth(),
@@ -402,6 +427,15 @@ private fun UsbDeviceCard(
                         }
                     }
                 }
+                if (hasRawEndpoint) {
+                    TextButton(onClick = onRawEndpoint, enabled = !isProbing) {
+                        Text(
+                            text = "RAW ENDPOINT WORKBENCH",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = ReProbeColors.Warning,
+                        )
+                    }
+                }
                 if (isProbing) {
                     Text(
                         text = "PROBE IN PROGRESS…",
@@ -410,11 +444,21 @@ private fun UsbDeviceCard(
                     )
                 }
             } else {
-                Text(
-                    text = "No CDC, HID, or Mass Storage interface is exposed by this device.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = ReProbeColors.TextSecondary,
-                )
+                if (hasRawEndpoint) {
+                    TextButton(onClick = onRawEndpoint, enabled = !isProbing) {
+                        Text(
+                            text = "RAW ENDPOINT WORKBENCH",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = ReProbeColors.Warning,
+                        )
+                    }
+                } else {
+                    Text(
+                        text = "No CDC, HID, Mass Storage, or raw bulk/interrupt endpoint is exposed by this device.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = ReProbeColors.TextSecondary,
+                    )
+                }
             }
 
             Spacer(Modifier.height(8.dp))
@@ -490,6 +534,184 @@ private fun ProbeResultDialog(
         confirmButton = {
             TextButton(onClick = onDismiss) {
                 Text("CLOSE", style = MaterialTheme.typography.labelSmall)
+            }
+        },
+    )
+}
+
+
+private data class RawEndpointOption(
+    val interfaceId: Int,
+    val endpoint: UsbEndpointDescriptor,
+)
+
+private fun rawEndpointOptions(device: UsbDeviceDescriptor): List<RawEndpointOption> =
+    device.configurations.flatMap { configuration ->
+        configuration.interfaces.flatMap { usbInterface ->
+            usbInterface.endpoints
+                .filter(RawTransfer::isSupportedEndpoint)
+                .map { endpoint -> RawEndpointOption(usbInterface.id, endpoint) }
+        }
+    }
+
+@Composable
+private fun RawEndpointDialog(
+    device: UsbDeviceDescriptor,
+    onDismiss: () -> Unit,
+    onExecute: (UsbEndpointDescriptor, ByteArray) -> Unit,
+) {
+    val options = remember(device) { rawEndpointOptions(device) }
+    var selectedKey by rememberSaveable { mutableStateOf<String?>(null) }
+    var payloadText by rememberSaveable { mutableStateOf("") }
+    var receiveLengthText by rememberSaveable { mutableStateOf("64") }
+    var confirmed by rememberSaveable { mutableStateOf(false) }
+    var error by remember { mutableStateOf<String?>(null) }
+    val selected = options.firstOrNull { option ->
+        "${option.interfaceId}:${option.endpoint.address}" == selectedKey
+    }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = {
+            Text(
+                text = "RAW ENDPOINT WORKBENCH",
+                style = MaterialTheme.typography.labelLarge,
+            )
+        },
+        text = {
+            Column(
+                modifier = Modifier
+                    .heightIn(max = 480.dp)
+                    .verticalScroll(rememberScrollState()),
+            ) {
+                Text(
+                    text = "Manual, one-shot USB transfer. Bulk/interrupt only. A failed or timed-out transfer is aborted; no retries are automatic.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = ReProbeColors.TextSecondary,
+                )
+                Spacer(Modifier.height(8.dp))
+                options.forEach { option ->
+                    val key = "${option.interfaceId}:${option.endpoint.address}"
+                    val isSelected = key == selectedKey
+                    Surface(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(vertical = 2.dp)
+                            .clickable { selectedKey = key },
+                        shape = RoundedCornerShape(6.dp),
+                        color = if (isSelected) ReProbeColors.CrimsonDim.copy(alpha = 0.45f) else ReProbeColors.Charcoal,
+                        border = BorderStroke(
+                            1.dp,
+                            if (isSelected) ReProbeColors.Crimson else ReProbeColors.Border,
+                        ),
+                    ) {
+                        Column(modifier = Modifier.padding(9.dp)) {
+                            Text(
+                                text = "IF ${option.interfaceId} · EP 0x" +
+                                    option.endpoint.address.toString(16).uppercase().padStart(2, '0') +
+                                    " ${option.endpoint.direction} ${option.endpoint.type}",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = ReProbeColors.TextPrimary,
+                            )
+                            Text(
+                                text = "max packet ${option.endpoint.maxPacketSize} · interval ${option.endpoint.interval}",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = ReProbeColors.TextSecondary,
+                            )
+                        }
+                    }
+                }
+                Spacer(Modifier.height(8.dp))
+                if (selected != null) {
+                    if (selected.endpoint.direction.equals("IN", ignoreCase = true)) {
+                        OutlinedTextField(
+                            value = receiveLengthText,
+                            onValueChange = {
+                                receiveLengthText = it.filter(Char::isDigit)
+                                error = null
+                            },
+                            modifier = Modifier.fillMaxWidth(),
+                            singleLine = true,
+                            label = {
+                                Text("RECEIVE LENGTH (BYTES)", style = MaterialTheme.typography.labelSmall)
+                            },
+                        )
+                    } else {
+                        OutlinedTextField(
+                            value = payloadText,
+                            onValueChange = {
+                                payloadText = it
+                                error = null
+                            },
+                            modifier = Modifier.fillMaxWidth(),
+                            singleLine = true,
+                            label = {
+                                Text("HEX PAYLOAD (OUT)", style = MaterialTheme.typography.labelSmall)
+                            },
+                        )
+                    }
+                } else {
+                    Text(
+                        text = "Select an endpoint above.",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = ReProbeColors.Warning,
+                    )
+                }
+                Spacer(Modifier.height(8.dp))
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Checkbox(
+                        checked = confirmed,
+                        onCheckedChange = { confirmed = it },
+                    )
+                    Spacer(Modifier.width(5.dp))
+                    Text(
+                        text = "I understand this is a manual USB transfer.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = ReProbeColors.TextSecondary,
+                    )
+                }
+                if (error != null) {
+                    Text(
+                        text = "ERROR // $error",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = ReProbeColors.Danger,
+                    )
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(
+                enabled = confirmed && selected != null,
+                onClick = {
+                    val endpoint = selected ?: return@TextButton
+                    if (endpoint.endpoint.direction.equals("IN", ignoreCase = true)) {
+                        val length = receiveLengthText.toIntOrNull()
+                        if (length == null || length !in 1..65_536) {
+                            error = "Receive length must be 1..65536 bytes."
+                        } else {
+                            onExecute(endpoint.endpoint, ByteArray(length))
+                        }
+                    } else {
+                        val parsed = RawTransfer.parseHexPayload(payloadText)
+                        parsed.fold(
+                            onSuccess = { bytes ->
+                                if (bytes.isEmpty()) {
+                                    error = "OUT payload is empty."
+                                } else {
+                                    onExecute(endpoint.endpoint, bytes)
+                                }
+                            },
+                            onFailure = { error = it.message ?: "Invalid hex payload." },
+                        )
+                    }
+                },
+            ) {
+                Text("EXECUTE", style = MaterialTheme.typography.labelSmall)
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text("CANCEL", style = MaterialTheme.typography.labelSmall)
             }
         },
     )
