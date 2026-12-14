@@ -495,7 +495,8 @@ class NanoLlmClientTest {
 
     @Test
     fun `providerInfoFlow emits distinct unavailable downloading and available transitions`() = runTest {
-        val gate = CompletableDeferred<Unit>()
+        val progressGate = CompletableDeferred<Unit>()
+        val completionGate = CompletableDeferred<Unit>()
         val backend = FakeNanoBackend()
         val manager = NanoModelManager(backend)
         val client = NanoLlmClient(backend, manager)
@@ -515,24 +516,37 @@ class NanoLlmClientTest {
 
         backend.downloadFlow = flow {
             emit(NanoDownloadEvent.Started(100L))
-            gate.await()
+            emit(NanoDownloadEvent.Progress(25L, 100L))
+            progressGate.await()
+            emit(NanoDownloadEvent.Progress(50L, 100L))
+            completionGate.await()
             emit(NanoDownloadEvent.Completed)
         }
         val downloadJob = launch { manager.download() }
         runCurrent()
         assertEquals(LlmProviderAvailability.DOWNLOADING, infos.last().availability)
+        val downloadingEmissionCount = infos.size
+
+        progressGate.complete(Unit)
+        runCurrent()
+        assertEquals(downloadingEmissionCount, infos.size)
+        assertEquals(LlmProviderAvailability.DOWNLOADING, infos.last().availability)
 
         backend.capabilities[stable] = availableCaps(functionCalling = true)
-        gate.complete(Unit)
+        completionGate.complete(Unit)
         downloadJob.join()
         runCurrent()
         assertEquals(LlmProviderAvailability.AVAILABLE, infos.last().availability)
         assertTrue(infos.last().toolCallingSupported)
-
-        val emittedCount = infos.size
-        manager.refresh()
-        runCurrent()
-        assertEquals(emittedCount, infos.size)
+        assertEquals(
+            listOf(
+                LlmProviderAvailability.UNAVAILABLE,
+                LlmProviderAvailability.DOWNLOADABLE,
+                LlmProviderAvailability.DOWNLOADING,
+                LlmProviderAvailability.AVAILABLE,
+            ),
+            infos.map { it.availability },
+        )
         job.cancel()
     }
 }

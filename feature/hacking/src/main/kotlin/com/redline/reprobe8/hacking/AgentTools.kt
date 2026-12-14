@@ -38,7 +38,7 @@ data class AgentTool(
     val execute: suspend (Map<String, String>) -> String,
 )
 
-data class DeviceToolTemplate(
+internal data class DeviceToolTemplate(
     val spec: ProbeToolSpec,
     val schema: JsonObject,
     val targetArgument: String? = null,
