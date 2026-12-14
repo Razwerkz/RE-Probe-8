@@ -20,8 +20,10 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.LocalContext
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.redline.reprobe8.data.SettingsRepository
+import com.redline.reprobe8.bluetooth.BluetoothPlugin
 import com.redline.reprobe8.hacking.HackingPlugin
 import com.redline.reprobe8.inference.InferencePlugin
+import com.redline.reprobe8.network.NetworkPlugin
 import com.redline.reprobe8.inference.InferencePromptRelay
 import com.redline.reprobe8.llm.DEFAULT_LLM_BASE_URL
 import com.redline.reprobe8.llm.LlmClient
@@ -77,6 +79,8 @@ fun ReProbeApp(isUnfolded: Boolean) {
             selfDiagPlugin = SelfDiagPlugin(),
             usbPlugin = UsbPlugin(),
             hackingPlugin = HackingPlugin(),
+            networkPlugin = NetworkPlugin(),
+            bluetoothPlugin = BluetoothPlugin(),
         )
     }
     val pluginsByMode = remember(plugins) { plugins.associateBy { it.mode } }

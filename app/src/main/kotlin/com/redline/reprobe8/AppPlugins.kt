@@ -67,10 +67,6 @@ fun llmBaseUrlValidationError(raw: String): String? {
     }
 }
 
-private const val NETWORK_SCOPE =
-    "Local network probes: TCP/HTTP/TLS/mDNS/SSDP reconnaissance with ACCESS_LOCAL_NETWORK."
-private const val BLUETOOTH_SCOPE =
-    "BLE scanner with a 4-per-30s throttle guard and a GATT service explorer."
 private const val CAMERA_SCOPE =
     "PCB loupe, OCR/barcode capture, NV Low Light Boost, NIR emitter detector / UVC thermal feed, PWM/LED signal viewer."
 private const val RE_SCOPE =
@@ -94,10 +90,12 @@ fun defaultPlugins(
     selfDiagPlugin: ProbePlugin,
     usbPlugin: ProbePlugin,
     hackingPlugin: ProbePlugin,
+    networkPlugin: ProbePlugin,
+    bluetoothPlugin: ProbePlugin,
 ): List<ProbePlugin> = listOf(
     usbPlugin,
-    StubPlugin(ProbeMode.NETWORK, NETWORK_SCOPE),
-    StubPlugin(ProbeMode.BLUETOOTH, BLUETOOTH_SCOPE),
+    networkPlugin,
+    bluetoothPlugin,
     StubPlugin(ProbeMode.CAMERA, CAMERA_SCOPE),
     selfDiagPlugin,
     hackingPlugin,

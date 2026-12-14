@@ -1,8 +1,10 @@
 package com.redline.reprobe8
 
+import com.redline.reprobe8.bluetooth.BluetoothPlugin
 import com.redline.reprobe8.hacking.HackingPlugin
 import com.redline.reprobe8.inference.InferencePlugin
 import com.redline.reprobe8.llm.ChatRequest
+import com.redline.reprobe8.network.NetworkPlugin
 import com.redline.reprobe8.llm.ChatStreamEvent
 import com.redline.reprobe8.llm.DEFAULT_LLM_BASE_URL
 import com.redline.reprobe8.llm.LlmClientApi
@@ -31,6 +33,8 @@ class AppShellContractTest {
         selfDiagPlugin = SelfDiagPlugin(),
         usbPlugin = UsbPlugin(),
         hackingPlugin = HackingPlugin(),
+        networkPlugin = NetworkPlugin(),
+        bluetoothPlugin = BluetoothPlugin(),
     )
 
     @Test
@@ -42,17 +46,25 @@ class AppShellContractTest {
     }
 
     @Test
-    fun `usb inference and self-diag are active and remaining five are stubs with planned scope`() {
+    fun `usb network bluetooth self-diag hacking and inference are active and two are stubs`() {
         val plugins = plugins()
 
         val active = plugins.filter { it.status == PluginStatus.ACTIVE }.map { it.mode }
-        assertEquals(listOf(ProbeMode.USB, ProbeMode.SELF_DIAG, ProbeMode.HACKING, ProbeMode.INFERENCE), active)
+        assertEquals(
+            listOf(
+                ProbeMode.USB,
+                ProbeMode.NETWORK,
+                ProbeMode.BLUETOOTH,
+                ProbeMode.SELF_DIAG,
+                ProbeMode.HACKING,
+                ProbeMode.INFERENCE,
+            ),
+            active,
+        )
 
         val stubs = plugins.filter { it.status == PluginStatus.STUB }
         assertEquals(
             listOf(
-                ProbeMode.NETWORK,
-                ProbeMode.BLUETOOTH,
                 ProbeMode.CAMERA,
                 ProbeMode.RE,
             ),
@@ -66,6 +78,16 @@ class AppShellContractTest {
         assertEquals(PluginStatus.ACTIVE, usb.status)
         assertTrue(usb.summary.contains("Host Descriptor Engine"))
         assertTrue(usb.requiredPermissions.isEmpty())
+
+        val network = plugins.first { it.mode == ProbeMode.NETWORK }
+        assertEquals(PluginStatus.ACTIVE, network.status)
+        assertTrue(network.requiredPermissions.contains(DeclaredPermissions.ACCESS_LOCAL_NETWORK))
+        assertTrue(network.summary.isNotBlank())
+
+        val bluetooth = plugins.first { it.mode == ProbeMode.BLUETOOTH }
+        assertEquals(PluginStatus.ACTIVE, bluetooth.status)
+        assertTrue(bluetooth.requiredPermissions.contains(DeclaredPermissions.BLUETOOTH_SCAN))
+        assertTrue(bluetooth.summary.isNotBlank())
 
         val hacking = plugins.first { it.mode == ProbeMode.HACKING }
         assertEquals(PluginStatus.ACTIVE, hacking.status)
