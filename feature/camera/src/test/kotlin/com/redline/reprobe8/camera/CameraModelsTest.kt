@@ -46,6 +46,15 @@ class CameraModelsTest {
     }
 
     @Test
+    fun `torch strength clamps to supported levels and reports unsupported as zero`() {
+        assertEquals(0, CameraTuning.clampTorchStrength(3, maxStrengthLevel = 0))
+        assertEquals(1, CameraTuning.clampTorchStrength(0, maxStrengthLevel = 5))
+        assertEquals(5, CameraTuning.clampTorchStrength(9, maxStrengthLevel = 5))
+        assertEquals(3, CameraTuning.clampTorchStrength(3, maxStrengthLevel = 5))
+        assertEquals(1, CameraTuning.clampTorchStrength(3, maxStrengthLevel = 1))
+    }
+
+    @Test
     fun `mode switch clears torch outside loupe and low light and always clears boost outside low light`() {
         assertEquals(
             CameraModeSwitchState(torchOn = true, lowLightBoost = false),

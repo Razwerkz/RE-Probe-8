@@ -79,6 +79,7 @@ import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicInteger
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
+import kotlin.math.roundToInt
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.suspendCancellableCoroutine
@@ -128,6 +129,9 @@ fun CameraScreen(modifier: Modifier = Modifier) {
 
     var zoom by remember { mutableFloatStateOf(0f) }
     var torchOn by rememberSaveable { mutableStateOf(false) }
+    var torchStrengthLevel by rememberSaveable { mutableIntStateOf(1) }
+    var torchStrengthInitialized by rememberSaveable { mutableStateOf(false) }
+    var torchMaxStrengthLevel by remember { mutableIntStateOf(0) }
     var lowLightBoost by rememberSaveable { mutableStateOf(false) }
     var exposureMin by remember { mutableIntStateOf(0) }
     var exposureMax by remember { mutableIntStateOf(0) }
@@ -192,6 +196,7 @@ fun CameraScreen(modifier: Modifier = Modifier) {
         cameraReady = false
         cameraXReleased = false
         flashAvailable = false
+        torchMaxStrengthLevel = 0
         status = null
         cameraRef = null
         if (!permissionGranted) {
@@ -246,11 +251,31 @@ fun CameraScreen(modifier: Modifier = Modifier) {
             analysisRef = analysis
             val camera = provider.bindToLifecycle(lifecycleOwner, selector, preview, analysis)
             cameraRef = camera
-            val hasFlash = runCatching { camera.cameraInfo.hasFlashUnit() }.getOrDefault(false)
+            val info = camera.cameraInfo
+            val hasFlash = runCatching { info.hasFlashUnit() }.getOrDefault(false)
             flashAvailable = hasFlash
+            val strengthSupported = runCatching { info.isTorchStrengthSupported }.getOrDefault(false)
+            val maxStrength = if (strengthSupported) {
+                runCatching { info.maxTorchStrengthLevel }.getOrDefault(0)
+            } else {
+                0
+            }
+            torchMaxStrengthLevel = if (strengthSupported && maxStrength >= 1) maxStrength else 0
+            if (torchMaxStrengthLevel > 0) {
+                val initialLevel = if (!torchStrengthInitialized) {
+                    runCatching { info.torchStrengthLevel.value }.getOrNull()
+                } else {
+                    null
+                }
+                torchStrengthLevel = CameraTuning.clampTorchStrength(
+                    level = initialLevel ?: torchStrengthLevel,
+                    maxStrengthLevel = torchMaxStrengthLevel,
+                )
+                torchStrengthInitialized = true
+            }
             torchOn = CameraTuning.torchStateAfterBind(torchOn, hasFlash)
             cameraReady = true
-            val range = camera.cameraInfo.exposureState.exposureCompensationRange
+            val range = info.exposureState.exposureCompensationRange
             exposureMin = range.lower
             exposureMax = range.upper
         } catch (error: Exception) {
@@ -258,6 +283,7 @@ fun CameraScreen(modifier: Modifier = Modifier) {
             analysisRef = null
             cameraRef = null
             flashAvailable = false
+            torchMaxStrengthLevel = 0
             torchOn = false
             status = "CAMERA BIND FAILED // ${error.message ?: error::class.simpleName}"
         }
@@ -269,9 +295,23 @@ fun CameraScreen(modifier: Modifier = Modifier) {
         }
     }
 
-    LaunchedEffect(cameraReady, mode, torchOn, lowLightBoost, exposureMin, exposureMax, flashAvailable) {
+    LaunchedEffect(
+        cameraReady,
+        mode,
+        torchOn,
+        torchStrengthLevel,
+        torchMaxStrengthLevel,
+        lowLightBoost,
+        exposureMin,
+        exposureMax,
+        flashAvailable,
+    ) {
         val camera = cameraRef ?: return@LaunchedEffect
         if (!cameraReady) return@LaunchedEffect
+        if (torchMaxStrengthLevel >= 1) {
+            val level = CameraTuning.clampTorchStrength(torchStrengthLevel, torchMaxStrengthLevel)
+            safely { camera.cameraControl.setTorchStrengthLevel(level) }
+        }
         val desiredTorch = CameraTuning.shouldEnableTorch(mode, torchOn, flashAvailable)
         safely { camera.cameraControl.enableTorch(desiredTorch) }
         val exposure = CameraTuning.exposureIndexForBoost(
@@ -357,6 +397,9 @@ fun CameraScreen(modifier: Modifier = Modifier) {
                         onZoomChange = { zoom = it },
                         torchOn = torchOn,
                         onToggleTorch = { torchOn = !torchOn },
+                        torchStrengthLevel = torchStrengthLevel,
+                        torchMaxStrengthLevel = torchMaxStrengthLevel,
+                        onTorchStrengthChange = { torchStrengthLevel = it },
                         lowLightBoost = lowLightBoost,
                         onToggleBoost = { lowLightBoost = !lowLightBoost },
                         exposureMin = exposureMin,
@@ -532,6 +575,9 @@ fun CameraScreen(modifier: Modifier = Modifier) {
             onZoomChange = { zoom = it },
             torchOn = torchOn,
             onToggleTorch = { torchOn = !torchOn },
+            torchStrengthLevel = torchStrengthLevel,
+            torchMaxStrengthLevel = torchMaxStrengthLevel,
+            onTorchStrengthChange = { torchStrengthLevel = it },
             lowLightBoost = lowLightBoost,
             onToggleBoost = { lowLightBoost = !lowLightBoost },
             exposureMin = exposureMin,
@@ -547,7 +593,7 @@ fun CameraScreen(modifier: Modifier = Modifier) {
 
         Spacer(Modifier.height(14.dp))
         Text(
-            text = "Camera analysis is passive and read-only. Torch and low-light exposure boost are independent controls available in VIEWFINDER / NV LOW LIGHT; torch requires an available flash unit. Mode or lens changes clear live readings.",
+            text = "Camera analysis is passive and read-only. Torch and low-light exposure boost are independent controls available in VIEWFINDER / NV LOW LIGHT; torch intensity is adjustable when supported and torch requires an available flash unit. Mode or lens changes clear live readings.",
             style = MaterialTheme.typography.labelSmall,
             color = ReProbeColors.TextSecondary,
         )
@@ -556,11 +602,14 @@ fun CameraScreen(modifier: Modifier = Modifier) {
 
 
 @Composable
-private fun TorchButton(
+private fun TorchControl(
     cameraReady: Boolean,
     flashAvailable: Boolean,
     torchOn: Boolean,
+    torchStrengthLevel: Int,
+    torchMaxStrengthLevel: Int,
     onToggleTorch: () -> Unit,
+    onTorchStrengthChange: (Int) -> Unit,
 ) {
     val label = when {
         !cameraReady -> "TORCH OFF"
@@ -579,6 +628,41 @@ private fun TorchButton(
             },
         )
     }
+    val sliderMax = torchMaxStrengthLevel.coerceAtLeast(2)
+    val effectiveLevel = CameraTuning.clampTorchStrength(torchStrengthLevel, torchMaxStrengthLevel)
+    val intensityDetail = when {
+        !cameraReady || !flashAvailable -> "UNAVAILABLE"
+        torchMaxStrengthLevel <= 0 -> "UNSUPPORTED"
+        torchMaxStrengthLevel == 1 -> "FIXED"
+        else -> "LEVEL $effectiveLevel / $torchMaxStrengthLevel"
+    }
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(
+            text = "TORCH INTENSITY",
+            style = MaterialTheme.typography.labelSmall,
+            color = ReProbeColors.TextSecondary,
+        )
+        Spacer(Modifier.weight(1f))
+        Text(
+            text = intensityDetail,
+            style = MaterialTheme.typography.labelSmall,
+            color = ReProbeColors.TextSecondary,
+        )
+    }
+    Slider(
+        value = if (torchMaxStrengthLevel >= 1) effectiveLevel.toFloat() else 1f,
+        onValueChange = { value ->
+            onTorchStrengthChange(
+                CameraTuning.clampTorchStrength(value.roundToInt(), torchMaxStrengthLevel),
+            )
+        },
+        valueRange = 1f..sliderMax.toFloat(),
+        steps = (torchMaxStrengthLevel - 2).coerceAtLeast(0),
+        enabled = cameraReady && flashAvailable && torchMaxStrengthLevel > 1,
+    )
 }
 
 @Composable
@@ -590,6 +674,9 @@ private fun CameraModeControls(
     onZoomChange: (Float) -> Unit,
     torchOn: Boolean,
     onToggleTorch: () -> Unit,
+    torchStrengthLevel: Int,
+    torchMaxStrengthLevel: Int,
+    onTorchStrengthChange: (Int) -> Unit,
     lowLightBoost: Boolean,
     onToggleBoost: () -> Unit,
     exposureMin: Int,
@@ -610,11 +697,14 @@ private fun CameraModeControls(
                 onValueChange = onZoomChange,
                 valueRange = 0f..1f,
             )
-            TorchButton(
+            TorchControl(
                 cameraReady = cameraReady,
                 flashAvailable = flashAvailable,
                 torchOn = torchOn,
+                torchStrengthLevel = torchStrengthLevel,
+                torchMaxStrengthLevel = torchMaxStrengthLevel,
                 onToggleTorch = onToggleTorch,
+                onTorchStrengthChange = onTorchStrengthChange,
             )
         }
 
@@ -641,11 +731,14 @@ private fun CameraModeControls(
                 )
             }
             Spacer(Modifier.height(6.dp))
-            TorchButton(
+            TorchControl(
                 cameraReady = cameraReady,
                 flashAvailable = flashAvailable,
                 torchOn = torchOn,
+                torchStrengthLevel = torchStrengthLevel,
+                torchMaxStrengthLevel = torchMaxStrengthLevel,
                 onToggleTorch = onToggleTorch,
+                onTorchStrengthChange = onTorchStrengthChange,
             )
         }
 

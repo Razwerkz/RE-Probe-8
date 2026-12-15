@@ -45,6 +45,9 @@ object CameraTuning {
     fun torchStateAfterBind(torchOn: Boolean, hasFlashUnit: Boolean): Boolean =
         torchOn && hasFlashUnit
 
+    fun clampTorchStrength(level: Int, maxStrengthLevel: Int): Int =
+        if (maxStrengthLevel < 1) 0 else level.coerceIn(1, maxStrengthLevel)
+
     fun stateAfterModeSwitch(
         newMode: CameraMode,
         torchOn: Boolean,
