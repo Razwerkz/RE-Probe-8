@@ -2,30 +2,36 @@ package com.redline.reprobe8.camera
 
 const val PERMISSION_ACCESS_FINE_LOCATION = "android.permission.ACCESS_FINE_LOCATION"
 
-data class WifiSignal(
+data class ConnectedWifiStatus(
     val ssid: String,
     val bssid: String,
     val rssi: Int,
     val frequencyMhz: Int,
+    val latencyMs: Long?,
 )
 
-data class WifiArMarker(
-    val signal: WifiSignal,
-    val slotIndex: Int,
-    val x: Float,
-    val y: Float,
+data class WifiPinSnapshot(
+    val ssid: String,
+    val bssid: String,
+    val rssi: Int,
+    val frequencyMhz: Int,
+    val latencyMs: Long?,
 )
+
+fun ConnectedWifiStatus.toPinSnapshot(): WifiPinSnapshot = WifiPinSnapshot(
+    ssid = ssid,
+    bssid = bssid,
+    rssi = rssi,
+    frequencyMhz = frequencyMhz,
+    latencyMs = latencyMs,
+)
+
+sealed interface WifiConnectionOutcome {
+    data class Success(val status: ConnectedWifiStatus) : WifiConnectionOutcome
+    data class Failure(val message: String) : WifiConnectionOutcome
+}
 
 object WifiSignalAr {
-    private val SLOTS = listOf(
-        0.22f to 0.28f,
-        0.78f to 0.28f,
-        0.22f to 0.52f,
-        0.78f to 0.52f,
-        0.22f to 0.76f,
-        0.78f to 0.76f,
-    )
-
     fun channelForFrequency(frequencyMhz: Int): Int = when {
         frequencyMhz == 2484 -> 14
         frequencyMhz in 2412..2472 -> (frequencyMhz - 2407) / 5
@@ -52,36 +58,11 @@ object WifiSignalAr {
 
     fun signalPercent(rssi: Int): Int = (((rssi + 100) * 100) / 70).coerceIn(0, 100)
 
-    fun organize(results: List<WifiSignal>, maxMarkers: Int = 6): List<WifiSignal> {
-        if (maxMarkers <= 0) return emptyList()
-        val strongestByKey = LinkedHashMap<String, WifiSignal>()
-        for (signal in results) {
-            val key = if (signal.ssid.isBlank() || signal.ssid.equals("<hidden>", ignoreCase = true)) {
-                "bssid:${signal.bssid}"
-            } else {
-                "ssid:${signal.ssid.lowercase()}"
-            }
-            val existing = strongestByKey[key]
-            if (existing == null || signal.rssi > existing.rssi) {
-                strongestByKey[key] = signal
-            }
-        }
-        return strongestByKey.values
-            .sortedWith(
-                compareByDescending<WifiSignal> { it.rssi }
-                    .thenBy { it.ssid }
-                    .thenBy { it.bssid },
-            )
-            .take(maxMarkers)
-    }
+    fun formatLatency(latencyMs: Long?): String =
+        if (latencyMs == null) "— ms" else "${latencyMs.coerceAtLeast(0)} ms"
 
-    fun layout(networks: List<WifiSignal>): List<WifiArMarker> =
-        networks.take(SLOTS.size).mapIndexed { index, signal ->
-            WifiArMarker(
-                signal = signal,
-                slotIndex = index,
-                x = SLOTS[index].first,
-                y = SLOTS[index].second,
-            )
-        }
+    fun ipv4FromDhcpInt(value: Int): String? {
+        if (value == 0) return null
+        return "${value and 0xFF}.${(value ushr 8) and 0xFF}.${(value ushr 16) and 0xFF}.${(value ushr 24) and 0xFF}"
+    }
 }

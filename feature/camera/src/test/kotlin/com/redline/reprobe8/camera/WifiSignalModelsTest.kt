@@ -1,17 +1,11 @@
 package com.redline.reprobe8.camera
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class WifiSignalModelsTest {
-
-    private fun signal(
-        ssid: String,
-        bssid: String,
-        rssi: Int,
-        frequencyMhz: Int = 2412,
-    ) = WifiSignal(ssid = ssid, bssid = bssid, rssi = rssi, frequencyMhz = frequencyMhz)
 
     @Test
     fun `maps common Wi-Fi frequencies to channels and bands`() {
@@ -53,43 +47,35 @@ class WifiSignalModelsTest {
     }
 
     @Test
-    fun `organize deduplicates by SSID keeps strongest sorts by RSSI and caps count`() {
-        val networks = listOf(
-            signal("Office", "aa:00:00:00:00:01", -72),
-            signal("Cafe", "bb:00:00:00:00:02", -48),
-            signal("Office", "aa:00:00:00:00:03", -55),
-            signal("<hidden>", "cc:00:00:00:00:04", -66),
-            signal("<hidden>", "dd:00:00:00:00:05", -62),
-            signal("Lab", "ee:00:00:00:00:06", -60),
-        )
+    fun `formats latency and parses little-endian DHCP gateway addresses`() {
+        assertEquals("12 ms", WifiSignalAr.formatLatency(12L))
+        assertEquals("0 ms", WifiSignalAr.formatLatency(-3L))
+        assertEquals("— ms", WifiSignalAr.formatLatency(null))
 
-        val organized = WifiSignalAr.organize(networks, maxMarkers = 4)
-        assertEquals(4, organized.size)
-        assertEquals(listOf("Cafe", "Office", "Lab", "<hidden>"), organized.map { it.ssid })
-        assertEquals("aa:00:00:00:00:03", organized[1].bssid)
-        assertEquals(-55, organized[1].rssi)
-        assertEquals("dd:00:00:00:00:05", organized[3].bssid)
-        assertTrue(WifiSignalAr.organize(networks, maxMarkers = 0).isEmpty())
-        assertTrue(WifiSignalAr.organize(emptyList()).isEmpty())
+        assertEquals("192.168.1.1", WifiSignalAr.ipv4FromDhcpInt(0x0101A8C0))
+        assertEquals("10.0.0.254", WifiSignalAr.ipv4FromDhcpInt(0xFE00000A.toInt()))
+        assertNull(WifiSignalAr.ipv4FromDhcpInt(0))
     }
 
     @Test
-    fun `layout assigns markers to fixed edge slots within normalized bounds`() {
-        val networks = listOf(
-            signal("A", "01", -45),
-            signal("B", "02", -55),
-            signal("C", "03", -65),
+    fun `connected wifi status converts to a frozen pin snapshot`() {
+        val status = ConnectedWifiStatus(
+            ssid = "Razwerkz Corporation",
+            bssid = "28:74:f5:43:51:f8",
+            rssi = -42,
+            frequencyMhz = 5200,
+            latencyMs = 14L,
         )
-        val markers = WifiSignalAr.layout(networks)
-        assertEquals(3, markers.size)
-        assertEquals(listOf(0, 1, 2), markers.map { it.slotIndex })
-        assertEquals(listOf("A", "B", "C"), markers.map { it.signal.ssid })
-        markers.forEach { marker ->
-            assertTrue(marker.x in 0f..1f)
-            assertTrue(marker.y in 0f..1f)
-        }
-        assertTrue(markers[0].x < markers[1].x)
-        assertTrue(markers[0].y < markers[2].y)
-        assertEquals(6, WifiSignalAr.layout((1..10).map { signal("N$it", "%02d".format(it), -40 - it) }).size)
+        val snapshot = status.toPinSnapshot()
+        assertEquals(
+            WifiPinSnapshot(
+                ssid = "Razwerkz Corporation",
+                bssid = "28:74:f5:43:51:f8",
+                rssi = -42,
+                frequencyMhz = 5200,
+                latencyMs = 14L,
+            ),
+            snapshot,
+        )
     }
 }

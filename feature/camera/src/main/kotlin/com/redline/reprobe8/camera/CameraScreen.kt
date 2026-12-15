@@ -48,7 +48,6 @@ import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -80,8 +79,11 @@ import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicInteger
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
-import kotlinx.coroutines.launch
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.suspendCancellableCoroutine
+
+private const val WIFI_POLL_INTERVAL_MS = 2_000L
 
 @Composable
 fun CameraScreen(modifier: Modifier = Modifier) {
@@ -132,55 +134,48 @@ fun CameraScreen(modifier: Modifier = Modifier) {
     var ocrText by remember { mutableStateOf("") }
     var barcodeValues by remember { mutableStateOf<List<String>>(emptyList()) }
 
-    val wifiScanner = remember(context) { WifiArScanner(context) }
-    val scope = rememberCoroutineScope()
+    val wifiMonitor = remember(context) { WifiConnectionMonitor(context) }
     var locationGranted by remember {
         mutableStateOf(
             ContextCompat.checkSelfPermission(context, PERMISSION_ACCESS_FINE_LOCATION) ==
                 PackageManager.PERMISSION_GRANTED,
         )
     }
-    var wifiNetworks by remember { mutableStateOf<List<WifiSignal>>(emptyList()) }
-    var wifiScanning by remember { mutableStateOf(false) }
-    var wifiError by remember { mutableStateOf<String?>(null) }
-
-    fun runWifiScan(triggerScan: Boolean) {
-        if (wifiScanning) return
-        wifiScanning = true
-        wifiError = null
-        scope.launch {
-            when (val outcome = wifiScanner.scan(triggerScan = triggerScan)) {
-                is WifiScanOutcome.Success -> {
-                    wifiNetworks = outcome.networks
-                    wifiError = null
-                }
-                is WifiScanOutcome.Failure -> {
-                    wifiNetworks = emptyList()
-                    wifiError = outcome.message
-                }
-            }
-            wifiScanning = false
-        }
-    }
+    var connectedWifi by remember { mutableStateOf<ConnectedWifiStatus?>(null) }
+    var wifiMessage by remember { mutableStateOf<String?>(null) }
+    var clearArPinsNonce by remember { mutableIntStateOf(0) }
+    var cameraXReleased by remember { mutableStateOf(false) }
 
     val locationLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestPermission(),
     ) { granted ->
         locationGranted = granted
-        if (granted && mode == CameraMode.WIFI_AR) runWifiScan(triggerScan = false)
     }
 
     LaunchedEffect(mode, locationGranted) {
-        if (mode == CameraMode.WIFI_AR && locationGranted && wifiNetworks.isEmpty() && !wifiScanning) {
-            runWifiScan(triggerScan = false)
+        if (mode == CameraMode.WIFI_AR && locationGranted) {
+            while (isActive) {
+                when (val outcome = wifiMonitor.sample()) {
+                    is WifiConnectionOutcome.Success -> {
+                        connectedWifi = outcome.status
+                        wifiMessage = null
+                    }
+                    is WifiConnectionOutcome.Failure -> {
+                        connectedWifi = null
+                        wifiMessage = outcome.message
+                    }
+                }
+                delay(WIFI_POLL_INTERVAL_MS)
+            }
+        } else if (mode == CameraMode.WIFI_AR) {
+            connectedWifi = null
+            wifiMessage = "Grant location permission for connected Wi-Fi details."
         }
     }
 
     fun clearReadings() {
         ocrText = ""
         barcodeValues = emptyList()
-        wifiNetworks = emptyList()
-        wifiError = null
     }
 
     DisposableEffect(Unit) {
@@ -195,11 +190,25 @@ fun CameraScreen(modifier: Modifier = Modifier) {
 
     LaunchedEffect(permissionGranted, mode, lens, lifecycleOwner, fullscreen, previewView) {
         cameraReady = false
+        cameraXReleased = false
         flashAvailable = false
         status = null
         cameraRef = null
         if (!permissionGranted) {
             torchOn = false
+            safely { analysisRef?.clearAnalyzer() }
+            analysisRef = null
+            safely { providerRef?.unbindAll() }
+            if (mode == CameraMode.WIFI_AR) cameraXReleased = true
+            return@LaunchedEffect
+        }
+        if (mode == CameraMode.WIFI_AR) {
+            safely { analysisRef?.clearAnalyzer() }
+            analysisRef = null
+            safely { providerRef?.unbindAll() }
+            cameraRef = null
+            torchOn = false
+            cameraXReleased = true
             return@LaunchedEffect
         }
         val provider = try {
@@ -274,20 +283,12 @@ fun CameraScreen(modifier: Modifier = Modifier) {
 
     BackHandler(enabled = fullscreen) { fullscreen = false }
 
-    if (fullscreen && permissionGranted) {
+    if (fullscreen && permissionGranted && mode != CameraMode.WIFI_AR) {
         Box(modifier = modifier.fillMaxSize().background(Color.Black)) {
             AndroidView(
                 factory = { previewView },
                 modifier = Modifier.fillMaxSize(),
             )
-            if (mode == CameraMode.WIFI_AR && cameraReady) {
-                WifiArOverlay(
-                    networks = wifiNetworks,
-                    scanning = wifiScanning,
-                    error = wifiError,
-                    topInset = 48.dp,
-                )
-            }
             Row(
                 modifier = Modifier
                     .align(Alignment.TopCenter)
@@ -362,12 +363,11 @@ fun CameraScreen(modifier: Modifier = Modifier) {
                         exposureMax = exposureMax,
                         ocrText = ocrText,
                         barcodeValues = barcodeValues,
-                        wifiNetworks = wifiNetworks,
-                        wifiScanning = wifiScanning,
-                        wifiError = wifiError,
+                        wifiStatus = connectedWifi,
+                        wifiMessage = wifiMessage,
                         locationGranted = locationGranted,
                         onGrantLocation = { locationLauncher.launch(PERMISSION_ACCESS_FINE_LOCATION) },
-                        onScanWifi = { runWifiScan(triggerScan = true) },
+                        onClearPins = { clearArPinsNonce++ },
                     )
                 }
             }
@@ -409,7 +409,7 @@ fun CameraScreen(modifier: Modifier = Modifier) {
         }
         Spacer(Modifier.height(8.dp))
         Text(
-            text = "Preview, OCR/barcode, Wi-Fi scan data and AR markers run on-device. No frames are saved or uploaded.",
+            text = "Aim at an area to auto-pin its Wi-Fi signal snapshot every 10 seconds; nearby pins update in place. Preview, OCR/barcode and ARCore run on-device; no frames are saved or uploaded.",
             style = MaterialTheme.typography.bodySmall,
             color = ReProbeColors.TextSecondary,
         )
@@ -438,24 +438,27 @@ fun CameraScreen(modifier: Modifier = Modifier) {
                         val next = CameraTuning.stateAfterModeSwitch(candidate, torchOn, lowLightBoost)
                         torchOn = next.torchOn
                         lowLightBoost = next.lowLightBoost
+                        if (candidate == CameraMode.WIFI_AR) lens = CameraLens.BACK
                         status = null
                         clearReadings()
                     },
                 )
             }
         }
-        Spacer(Modifier.height(8.dp))
-        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            CameraLens.entries.forEach { candidate ->
-                ChoiceChip(
-                    text = candidate.label,
-                    selected = candidate == lens,
-                    onClick = {
-                        lens = candidate
-                        status = null
-                        clearReadings()
-                    },
-                )
+        if (mode != CameraMode.WIFI_AR) {
+            Spacer(Modifier.height(8.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                CameraLens.entries.forEach { candidate ->
+                    ChoiceChip(
+                        text = candidate.label,
+                        selected = candidate == lens,
+                        onClick = {
+                            lens = candidate
+                            status = null
+                            clearReadings()
+                        },
+                    )
+                }
             }
         }
 
@@ -463,37 +466,39 @@ fun CameraScreen(modifier: Modifier = Modifier) {
         Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(300.dp)
+                .height(if (mode == CameraMode.WIFI_AR) 420.dp else 300.dp)
                 .clip(RoundedCornerShape(8.dp))
                 .background(Color.Black),
         ) {
-            AndroidView(
-                factory = { previewView },
-                modifier = Modifier.fillMaxSize(),
-            )
-            if (mode == CameraMode.WIFI_AR && cameraReady) {
-                WifiArOverlay(
-                    networks = wifiNetworks,
-                    scanning = wifiScanning,
-                    error = wifiError,
-                    topInset = 8.dp,
+            if (mode == CameraMode.WIFI_AR) {
+                if (cameraXReleased) {
+                    WifiArView(
+                        wifiStatus = connectedWifi,
+                        clearPinsNonce = clearArPinsNonce,
+                        modifier = Modifier.fillMaxSize(),
+                    )
+                }
+            } else {
+                AndroidView(
+                    factory = { previewView },
+                    modifier = Modifier.fillMaxSize(),
                 )
-            }
-            Surface(
-                modifier = Modifier
-                    .align(Alignment.TopEnd)
-                    .padding(8.dp)
-                    .clickable { fullscreen = true },
-                shape = RoundedCornerShape(5.dp),
-                color = Color.Black.copy(alpha = 0.68f),
-                border = BorderStroke(1.dp, ReProbeColors.Border),
-            ) {
-                Text(
-                    text = "FULLSCREEN",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = Color.White,
-                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp),
-                )
+                Surface(
+                    modifier = Modifier
+                        .align(Alignment.TopEnd)
+                        .padding(8.dp)
+                        .clickable { fullscreen = true },
+                    shape = RoundedCornerShape(5.dp),
+                    color = Color.Black.copy(alpha = 0.68f),
+                    border = BorderStroke(1.dp, ReProbeColors.Border),
+                ) {
+                    Text(
+                        text = "FULLSCREEN",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = Color.White,
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp),
+                    )
+                }
             }
         }
         Spacer(Modifier.height(6.dp))
@@ -509,7 +514,7 @@ fun CameraScreen(modifier: Modifier = Modifier) {
                 style = MaterialTheme.typography.labelSmall,
                 color = ReProbeColors.Danger,
             )
-        } else {
+        } else if (mode != CameraMode.WIFI_AR) {
             Spacer(Modifier.height(4.dp))
             Text(
                 text = if (cameraReady) "CAMERA BOUND" else "BINDING CAMERA…",
@@ -533,12 +538,11 @@ fun CameraScreen(modifier: Modifier = Modifier) {
             exposureMax = exposureMax,
             ocrText = ocrText,
             barcodeValues = barcodeValues,
-            wifiNetworks = wifiNetworks,
-            wifiScanning = wifiScanning,
-            wifiError = wifiError,
+            wifiStatus = connectedWifi,
+            wifiMessage = wifiMessage,
             locationGranted = locationGranted,
             onGrantLocation = { locationLauncher.launch(PERMISSION_ACCESS_FINE_LOCATION) },
-            onScanWifi = { runWifiScan(triggerScan = true) },
+            onClearPins = { clearArPinsNonce++ },
         )
 
         Spacer(Modifier.height(14.dp))
@@ -578,154 +582,6 @@ private fun TorchButton(
 }
 
 @Composable
-internal fun WifiArOverlay(
-    networks: List<WifiSignal>,
-    scanning: Boolean,
-    error: String?,
-    topInset: Dp,
-    modifier: Modifier = Modifier,
-) {
-    val markers = remember(networks) { WifiSignalAr.layout(networks) }
-    BoxWithConstraints(modifier = modifier.fillMaxSize()) {
-        val previewWidth = maxWidth
-        val previewHeight = maxHeight
-        Canvas(modifier = Modifier.fillMaxSize()) {
-            val cx = size.width / 2f
-            val cy = size.height / 2f
-            val reticleColor = Color.White.copy(alpha = 0.40f)
-            val reticleStroke = 1.5.dp.toPx()
-            drawCircle(
-                color = reticleColor,
-                radius = size.minDimension * 0.12f,
-                center = Offset(cx, cy),
-                style = Stroke(width = reticleStroke),
-            )
-            drawCircle(
-                color = reticleColor.copy(alpha = 0.25f),
-                radius = size.minDimension * 0.24f,
-                center = Offset(cx, cy),
-                style = Stroke(width = 1.dp.toPx()),
-            )
-            val arm = size.minDimension * 0.035f
-            drawLine(reticleColor, Offset(cx - arm, cy), Offset(cx + arm, cy), strokeWidth = reticleStroke)
-            drawLine(reticleColor, Offset(cx, cy - arm), Offset(cx, cy + arm), strokeWidth = reticleStroke)
-
-            for (marker in markers) {
-                val color = wifiSignalColor(marker.signal.rssi)
-                val x = size.width * marker.x
-                val y = size.height * marker.y
-                val radius = 9.dp.toPx() + WifiSignalAr.signalLevel(marker.signal.rssi) * 2.dp.toPx()
-                drawCircle(color.copy(alpha = 0.18f), radius = radius * 1.8f, center = Offset(x, y))
-                drawCircle(
-                    color = color,
-                    radius = radius,
-                    center = Offset(x, y),
-                    style = Stroke(width = 2.dp.toPx()),
-                )
-                drawCircle(
-                    color = color.copy(alpha = 0.55f),
-                    radius = radius * 0.45f,
-                    center = Offset(x, y),
-                    style = Stroke(width = 1.dp.toPx()),
-                )
-            }
-        }
-
-        Surface(
-            modifier = Modifier
-                .align(Alignment.TopStart)
-                .padding(top = topInset, start = 8.dp, end = 8.dp),
-            shape = RoundedCornerShape(5.dp),
-            color = Color.Black.copy(alpha = 0.68f),
-            border = BorderStroke(1.dp, ReProbeColors.Border),
-        ) {
-            Text(
-                text = if (scanning) "WI-FI AR · SCANNING…" else "WI-FI AR · ${networks.size} NETWORKS",
-                style = MaterialTheme.typography.labelSmall,
-                color = if (scanning) ReProbeColors.Warning else ReProbeColors.TextPrimary,
-                modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp),
-            )
-        }
-
-        if (markers.isEmpty() && !scanning) {
-            Surface(
-                modifier = Modifier
-                    .align(Alignment.Center)
-                    .padding(16.dp),
-                shape = RoundedCornerShape(6.dp),
-                color = Color.Black.copy(alpha = 0.72f),
-                border = BorderStroke(1.dp, ReProbeColors.Border),
-            ) {
-                Text(
-                    text = error ?: "NO WI-FI SCAN RESULTS",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = if (error != null) ReProbeColors.Danger else ReProbeColors.TextSecondary,
-                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
-                )
-            }
-        }
-
-        val twoColumns = previewWidth >= 300.dp
-        val cardWidth = if (twoColumns) {
-            minOf(166.dp, ((previewWidth - 24.dp) / 2).coerceAtLeast(110.dp))
-        } else {
-            (previewWidth - 16.dp).coerceAtLeast(110.dp)
-        }
-        markers.forEach { marker ->
-            val color = wifiSignalColor(marker.signal.rssi)
-            val anchorY = previewHeight * marker.y
-            val cardX = if (twoColumns && marker.x >= 0.5f) {
-                previewWidth - cardWidth - 6.dp
-            } else {
-                6.dp
-            }
-            val maxCardY = (previewHeight - 44.dp).coerceAtLeast(4.dp)
-            val cardY = (anchorY + 16.dp).coerceIn(4.dp, maxCardY)
-            Surface(
-                modifier = Modifier
-                    .offset(x = cardX, y = cardY)
-                    .width(cardWidth),
-                shape = RoundedCornerShape(6.dp),
-                color = Color.Black.copy(alpha = 0.72f),
-                border = BorderStroke(1.dp, color.copy(alpha = 0.75f)),
-            ) {
-                Column(modifier = Modifier.padding(horizontal = 6.dp, vertical = 5.dp)) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Text(
-                            text = marker.signal.ssid,
-                            style = MaterialTheme.typography.labelSmall,
-                            color = ReProbeColors.TextPrimary,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.weight(1f),
-                        )
-                        Spacer(Modifier.width(4.dp))
-                        Text(
-                            text = "${marker.signal.rssi} dBm",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = color,
-                        )
-                    }
-                    Text(
-                        text = "${marker.signal.bssid} · ${WifiSignalAr.bandLabel(marker.signal.frequencyMhz)} · ch ${WifiSignalAr.channelForFrequency(marker.signal.frequencyMhz)}",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = ReProbeColors.TextSecondary,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                }
-            }
-        }
-    }
-}
-
-private fun wifiSignalColor(rssi: Int): Color = when (WifiSignalAr.signalLevel(rssi)) {
-    3, 4 -> ReProbeColors.Online
-    1, 2 -> ReProbeColors.Warning
-    else -> ReProbeColors.Danger
-}
-
-@Composable
 private fun CameraModeControls(
     mode: CameraMode,
     cameraReady: Boolean,
@@ -740,12 +596,11 @@ private fun CameraModeControls(
     exposureMax: Int,
     ocrText: String,
     barcodeValues: List<String>,
-    wifiNetworks: List<WifiSignal>,
-    wifiScanning: Boolean,
-    wifiError: String?,
+    wifiStatus: ConnectedWifiStatus?,
+    wifiMessage: String?,
     locationGranted: Boolean,
     onGrantLocation: () -> Unit,
-    onScanWifi: () -> Unit,
+    onClearPins: () -> Unit,
 ) {
     when (mode) {
         CameraMode.PCB_LOUPE -> {
@@ -795,39 +650,36 @@ private fun CameraModeControls(
         }
 
         CameraMode.WIFI_AR -> {
-            SectionTitle("WI-FI AR OVERLAY", "${wifiNetworks.size} NETWORKS")
+            SectionTitle("WIFI AR AUTO PINS", wifiStatus?.ssid ?: "CONNECTED WI-FI")
             Text(
-                text = "RSSI-ranked access point markers are overlaid on the camera view. No bearing or direction is inferred.",
+                text = "Stand in the area you want to measure and point the crosshair at it. The HERE readout shows the connected Wi-Fi signal at your current position. A snapshot pin is added automatically every 10 seconds; if the aim point is within 2 feet of an existing pin, that pin updates instead. Walk to another area and repeat.",
                 style = MaterialTheme.typography.labelSmall,
                 color = ReProbeColors.TextSecondary,
             )
             Spacer(Modifier.height(6.dp))
             if (!locationGranted) {
                 Button(onClick = onGrantLocation) {
-                    Text("GRANT LOCATION FOR WI-FI SCAN", style = MaterialTheme.typography.labelSmall, color = Color.White)
+                    Text("GRANT LOCATION FOR WI-FI INFO", style = MaterialTheme.typography.labelSmall, color = Color.White)
                 }
-            } else {
-                Button(onClick = onScanWifi, enabled = !wifiScanning) {
-                    Text(
-                        text = if (wifiScanning) "SCANNING WI-FI…" else "SCAN WI-FI",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = Color.White,
-                    )
-                }
-            }
-            if (wifiError != null) {
-                Spacer(Modifier.height(4.dp))
+            } else if (wifiStatus != null) {
                 Text(
-                    text = wifiError,
+                    text = "HERE · ${wifiStatus.ssid} · RSSI ${wifiStatus.rssi} dBm · LATENCY ${WifiSignalAr.formatLatency(wifiStatus.latencyMs)}",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = wifiSignalColor(wifiStatus.rssi),
+                )
+            } else if (wifiMessage != null) {
+                Text(
+                    text = wifiMessage,
                     style = MaterialTheme.typography.labelSmall,
                     color = ReProbeColors.Danger,
                 )
-            } else if (wifiNetworks.isEmpty() && !wifiScanning && locationGranted) {
-                Spacer(Modifier.height(4.dp))
+            }
+            Spacer(Modifier.height(4.dp))
+            TextButton(onClick = onClearPins) {
                 Text(
-                    text = "No Wi-Fi scan results yet — tap SCAN WI-FI.",
+                    text = "CLEAR PINS",
                     style = MaterialTheme.typography.labelSmall,
-                    color = ReProbeColors.TextSecondary,
+                    color = ReProbeColors.Crimson,
                 )
             }
         }
