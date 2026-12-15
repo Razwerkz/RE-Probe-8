@@ -94,7 +94,7 @@ fun ReScreen(modifier: Modifier = Modifier) {
         }
     }
 
-    var reaEndpoint by rememberSaveable { mutableStateOf("http://127.0.0.1:8765/mcp") }
+    var reaEndpoint by rememberSaveable { mutableStateOf("http://127.0.0.1:8080/mcp/rea") }
     var reaArgs by rememberSaveable { mutableStateOf("{}") }
     var reaClient by remember { mutableStateOf<ReaMcpClient?>(null) }
     var reaTools by remember { mutableStateOf<List<McpTool>>(emptyList()) }
@@ -209,7 +209,7 @@ fun ReScreen(modifier: Modifier = Modifier) {
         }
         Spacer(Modifier.height(8.dp))
         Text(
-            text = "Files are read into memory up to 2 MiB and never modified or uploaded. REA runs on a paired PC and is reached only through loopback / adb reverse.",
+            text = "Files are read into memory up to 2 MiB and never modified or uploaded. REA runs phone-local over loopback (or through an optional paired-PC bridge).",
             style = MaterialTheme.typography.bodySmall,
             color = ReProbeColors.TextSecondary,
         )
@@ -393,7 +393,7 @@ fun ReScreen(modifier: Modifier = Modifier) {
         }
         Spacer(Modifier.height(6.dp))
         Text(
-            text = "On your PC: npx -y rea-agents@7.0.0 mcp --http --port 8765 · adb reverse tcp:8765 tcp:8765. Loopback only.",
+            text = "Phone-local: start the Local LLM tile, then connect at http://127.0.0.1:8080/mcp/rea. Loopback only.",
             style = MaterialTheme.typography.labelSmall,
             color = ReProbeColors.TextSecondary,
         )

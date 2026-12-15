@@ -26,8 +26,8 @@ sealed interface McpResult<out T> {
 data class McpTool(val name: String, val description: String)
 
 /**
- * Minimal streamable-HTTP MCP client for a PC-hosted REA bridge
- * (`rea mcp --http --port 8765`, reached from the phone via adb forward).
+ * Minimal streamable-HTTP MCP client for a REA bridge (phone-local
+ * `llm-server` at `/mcp/rea`, or a PC-hosted bridge through adb reverse).
  *
  * Follows the MCP lifecycle: initialize (captures Mcp-Session-Id and negotiated
  * protocol version), notifications/initialized, tools/list with cursor paging,
