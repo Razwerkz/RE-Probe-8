@@ -35,7 +35,6 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -341,24 +340,6 @@ private fun ModeCard(
 }
 
 @Composable
-fun PluginStatusBadge(status: PluginStatus, modifier: Modifier = Modifier) {
-    val active = status == PluginStatus.ACTIVE
-    Surface(
-        modifier = modifier,
-        shape = RoundedCornerShape(4.dp),
-        color = if (active) ReProbeColors.Crimson else ReProbeColors.Charcoal,
-        border = if (active) null else BorderStroke(1.dp, ReProbeColors.Border),
-    ) {
-        Text(
-            text = if (active) "ACTIVE" else "STUB",
-            style = MaterialTheme.typography.labelSmall,
-            color = if (active) Color.White else ReProbeColors.TextSecondary,
-            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
-        )
-    }
-}
-
-@Composable
 fun ModeDetailScreen(
     plugin: ProbePlugin,
     isUnfolded: Boolean,
@@ -407,7 +388,6 @@ fun ModeDetailScreen(
                         )
                     }
                 }
-                PluginStatusBadge(plugin.status)
             }
         }
         Box(modifier = Modifier.fillMaxSize()) {
