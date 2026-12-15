@@ -12,10 +12,26 @@ data class IrHotspot(
     val contrast: Double,
 )
 
+class IrHeatmap(
+    val columns: Int,
+    val rows: Int,
+    val values: FloatArray,
+) {
+    fun intensity(column: Int, row: Int): Float {
+        if (column !in 0 until columns || row !in 0 until rows) return 0f
+        return values[row * columns + column]
+    }
+
+    companion object {
+        val EMPTY = IrHeatmap(0, 0, FloatArray(0))
+    }
+}
+
 data class IrDetection(
     val average: Double,
     val peak: Double,
     val hotspots: List<IrHotspot>,
+    val heatmap: IrHeatmap = IrHeatmap.EMPTY,
 )
 
 data class IrFrameSnapshot(
@@ -84,8 +100,15 @@ object IrDetector {
         }
         if (count == 0L) return IrDetection(0.0, 0.0, emptyList())
         val average = sum / count
+        val heatScale = (255.0 - average).coerceAtLeast(1.0)
+        val heatValues = FloatArray(cols * rows) { index ->
+            ((grid[index] - average) / heatScale).coerceIn(0.0, 1.0).toFloat()
+        }
+        val heatmap = IrHeatmap(cols, rows, heatValues)
         val threshold = maxOf(minPeak, minOf(235.0, maxOf(average * 1.75, average + minContrast)))
-        if (peak < threshold) return IrDetection(average, peak.toDouble(), emptyList())
+        if (peak < threshold) {
+            return IrDetection(average, peak.toDouble(), emptyList(), heatmap)
+        }
 
         val totalCells = cols * rows
         val hot = BooleanArray(totalCells) { grid[it] >= threshold }
@@ -171,6 +194,7 @@ object IrDetector {
             average = average,
             peak = peak.toDouble(),
             hotspots = components.take(maxHotspots).map { it.hotspot },
+            heatmap = heatmap,
         )
     }
 
@@ -180,6 +204,125 @@ object IrDetector {
     )
 
     private const val MAX_COMPONENT_COVERAGE = 0.5
+}
+
+/** False-color palette for making IR/contrast signal visible in the viewfinder. */
+object IrPalette {
+    fun argb(signal: Float): Int {
+        val t = signal.coerceIn(0f, 1f)
+        if (t <= BACKGROUND_CUTOFF) return 0
+        val alpha = (0.15f + 0.85f * t).coerceIn(0f, 1f)
+        val (r, g, b) = when {
+            t < 0.35f -> lerpRgb(20f, 40f, 160f, 0f, 220f, 255f, t / 0.35f)
+            t < 0.65f -> lerpRgb(0f, 220f, 255f, 255f, 235f, 60f, (t - 0.35f) / 0.30f)
+            t < 0.85f -> lerpRgb(255f, 235f, 60f, 255f, 80f, 20f, (t - 0.65f) / 0.20f)
+            else -> lerpRgb(255f, 80f, 20f, 255f, 255f, 255f, (t - 0.85f) / 0.15f)
+        }
+        val a = (alpha * 255f).toInt().coerceIn(0, 255)
+        return (a shl 24) or
+            (r.toInt().coerceIn(0, 255) shl 16) or
+            (g.toInt().coerceIn(0, 255) shl 8) or
+            b.toInt().coerceIn(0, 255)
+    }
+
+    private fun lerpRgb(
+        r0: Float,
+        g0: Float,
+        b0: Float,
+        r1: Float,
+        g1: Float,
+        b1: Float,
+        t: Float,
+    ): Triple<Float, Float, Float> {
+        val p = t.coerceIn(0f, 1f)
+        return Triple(
+            r0 + (r1 - r0) * p,
+            g0 + (g1 - g0) * p,
+            b0 + (b1 - b0) * p,
+        )
+    }
+
+    private const val BACKGROUND_CUTOFF = 0.04f
+}
+
+data class IrRaster(
+    val width: Int,
+    val height: Int,
+    val argb: IntArray,
+)
+
+/** Rotates/mirrors a heatmap into display orientation as ARGB pixels for drawing. */
+object IrRasterizer {
+    fun render(
+        heatmap: IrHeatmap,
+        rotationDegrees: Int,
+        mirrored: Boolean,
+    ): IrRaster {
+        if (heatmap.columns <= 0 || heatmap.rows <= 0 ||
+            heatmap.values.size < heatmap.columns * heatmap.rows
+        ) {
+            return IrRaster(0, 0, IntArray(0))
+        }
+        val rotation = ((rotationDegrees % 360) + 360) % 360
+        val swapped = rotation == 90 || rotation == 270
+        val outCols = if (swapped) heatmap.rows else heatmap.columns
+        val outRows = if (swapped) heatmap.columns else heatmap.rows
+        val pixels = IntArray(outCols * outRows)
+
+        for (row in 0 until heatmap.rows) {
+            for (col in 0 until heatmap.columns) {
+                val signal = heatmap.intensity(col, row)
+                val color = IrPalette.argb(signal)
+                var displayCol = when (rotation) {
+                    90 -> heatmap.rows - 1 - row
+                    180 -> heatmap.columns - 1 - col
+                    270 -> row
+                    else -> col
+                }
+                val displayRow = when (rotation) {
+                    90 -> col
+                    180 -> heatmap.rows - 1 - row
+                    270 -> heatmap.columns - 1 - col
+                    else -> row
+                }
+                if (mirrored) displayCol = outCols - 1 - displayCol
+                if (displayCol in 0 until outCols && displayRow in 0 until outRows) {
+                    pixels[displayRow * outCols + displayCol] = color
+                }
+            }
+        }
+        return IrRaster(outCols, outRows, pixels)
+    }
+}
+
+/** Destination rectangle for FILL_CENTER preview image covering a view. */
+fun irImageDestinationRect(
+    imageWidth: Int,
+    imageHeight: Int,
+    rotationDegrees: Int,
+    viewWidth: Float,
+    viewHeight: Float,
+): IrOverlayRect {
+    if (imageWidth <= 0 || imageHeight <= 0 || viewWidth <= 0f || viewHeight <= 0f) {
+        return IrOverlayRect(0f, 0f, 0f, 0f)
+    }
+    val rotation = ((rotationDegrees % 360) + 360) % 360
+    val swapped = rotation == 90 || rotation == 270
+    val displayAspect = if (swapped) {
+        imageHeight.toFloat() / imageWidth.toFloat()
+    } else {
+        imageWidth.toFloat() / imageHeight.toFloat()
+    }
+    val viewAspect = viewWidth / viewHeight
+    return if (displayAspect > viewAspect) {
+        val displayedWidth = viewHeight * displayAspect
+        val offsetX = (viewWidth - displayedWidth) / 2f
+        IrOverlayRect(offsetX, 0f, offsetX + displayedWidth, viewHeight)
+    } else {
+        val displayedHeight = viewWidth / displayAspect
+        val offsetY = (viewHeight - displayedHeight) / 2f
+        IrOverlayRect(0f, offsetY, viewWidth, offsetY + displayedHeight)
+    }
 }
 
 /**

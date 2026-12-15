@@ -36,6 +36,11 @@ class CameraIrOverlayTest {
                         contrast = 198.0,
                     ),
                 ),
+                heatmap = IrHeatmap(
+                    columns = 2,
+                    rows = 2,
+                    values = floatArrayOf(0f, 1f, 0f, 0.5f),
+                ),
             ),
             imageWidth = 640,
             imageHeight = 480,

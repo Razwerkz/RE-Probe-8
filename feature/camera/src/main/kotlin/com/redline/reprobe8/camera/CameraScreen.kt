@@ -2,6 +2,7 @@ package com.redline.reprobe8.camera
 
 import android.content.Context
 import android.content.pm.PackageManager
+import android.graphics.Bitmap
 import android.os.SystemClock
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -51,16 +52,22 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.FilterQuality
 import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import kotlin.math.roundToInt
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.LocalLifecycleOwner
@@ -568,10 +575,54 @@ internal fun IrPreviewOverlay(
     topInset: Dp,
     modifier: Modifier = Modifier,
 ) {
+    val raster = remember(frame, mirrored) {
+        val snapshot = frame ?: return@remember null
+        IrRasterizer.render(
+            heatmap = snapshot.detection.heatmap,
+            rotationDegrees = snapshot.rotationDegrees,
+            mirrored = mirrored,
+        )
+    }
+    val rasterBitmap = remember(raster) {
+        if (raster == null || raster.width <= 0 || raster.height <= 0) return@remember null
+        runCatching {
+            Bitmap.createBitmap(
+                raster.argb,
+                raster.width,
+                raster.height,
+                Bitmap.Config.ARGB_8888,
+            ).asImageBitmap()
+        }.getOrNull()
+    }
     Box(modifier = modifier.fillMaxSize()) {
-        Canvas(modifier = Modifier.fillMaxSize()) {
+        Canvas(modifier = Modifier.fillMaxSize().clipToBounds()) {
             val snapshot = frame ?: return@Canvas
             if (size.width <= 0f || size.height <= 0f) return@Canvas
+            val bitmap = rasterBitmap
+            if (bitmap != null) {
+                drawRect(color = Color.Black.copy(alpha = 0.35f))
+                val destination = irImageDestinationRect(
+                    imageWidth = snapshot.imageWidth,
+                    imageHeight = snapshot.imageHeight,
+                    rotationDegrees = snapshot.rotationDegrees,
+                    viewWidth = size.width,
+                    viewHeight = size.height,
+                )
+                drawImage(
+                    image = bitmap,
+                    srcOffset = IntOffset.Zero,
+                    srcSize = IntSize(bitmap.width, bitmap.height),
+                    dstOffset = IntOffset(
+                        destination.left.roundToInt(),
+                        destination.top.roundToInt(),
+                    ),
+                    dstSize = IntSize(
+                        destination.width.roundToInt().coerceAtLeast(1),
+                        destination.height.roundToInt().coerceAtLeast(1),
+                    ),
+                    filterQuality = FilterQuality.Low,
+                )
+            }
             val minHalf = 18.dp.toPx()
             for (hotspot in snapshot.detection.hotspots) {
                 val mapped = mapIrHotspotToView(
@@ -597,28 +648,23 @@ internal fun IrPreviewOverlay(
                 val rectSize = Size((right - left).coerceAtLeast(0f), (bottom - top).coerceAtLeast(0f))
                 if (rectSize.width <= 0f || rectSize.height <= 0f) continue
                 drawRect(
-                    color = ReProbeColors.Warning.copy(alpha = 0.16f),
+                    color = Color.White.copy(alpha = 0.85f),
                     topLeft = Offset(left, top),
                     size = rectSize,
+                    style = Stroke(width = 1.5.dp.toPx()),
                 )
-                drawRect(
-                    color = ReProbeColors.Warning,
-                    topLeft = Offset(left, top),
-                    size = rectSize,
-                    style = Stroke(width = 2.dp.toPx()),
-                )
-                val cross = 12.dp.toPx()
+                val cross = 10.dp.toPx()
                 drawLine(
-                    color = ReProbeColors.Warning,
+                    color = Color.White.copy(alpha = 0.85f),
                     start = Offset(cx - cross, cy),
                     end = Offset(cx + cross, cy),
-                    strokeWidth = 2.dp.toPx(),
+                    strokeWidth = 1.5.dp.toPx(),
                 )
                 drawLine(
-                    color = ReProbeColors.Warning,
+                    color = Color.White.copy(alpha = 0.85f),
                     start = Offset(cx, cy - cross),
                     end = Offset(cx, cy + cross),
-                    strokeWidth = 2.dp.toPx(),
+                    strokeWidth = 1.5.dp.toPx(),
                 )
             }
         }
@@ -727,9 +773,9 @@ private fun CameraModeControls(
         }
 
         CameraMode.NIR_UVC -> {
-            SectionTitle("NIR / UVC", "IR HOTSPOT OVERLAY")
+            SectionTitle("NIR / UVC", "IR VIEWFINDER")
             Text(
-                text = "IR/NIR hotspots and UVC availability are drawn directly over the preview.",
+                text = "IR/NIR contrast is rendered as a false-color heatmap over the preview; detected hotspots are reticle-marked.",
                 style = MaterialTheme.typography.labelSmall,
                 color = ReProbeColors.TextSecondary,
             )

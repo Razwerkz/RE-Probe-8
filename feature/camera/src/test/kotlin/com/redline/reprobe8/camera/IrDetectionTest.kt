@@ -103,6 +103,25 @@ class IrDetectionTest {
     }
 
     @Test
+    fun `heatmap emphasizes luminance above frame average and stays empty for uniform frames`() {
+        val width = 20
+        val height = 20
+        val data = ByteArray(width * height) { 10 }
+        for (y in 4 until 8) {
+            for (x in 8 until 12) data[y * width + x] = 255.toByte()
+        }
+        val detection = IrDetector.detectYPlane(data, width, height, width, sampleStep = 1)
+        assertEquals(20, detection.heatmap.columns)
+        assertEquals(20, detection.heatmap.rows)
+        assertEquals(1f, detection.heatmap.intensity(8, 4), 0.001f)
+        assertEquals(0f, detection.heatmap.intensity(0, 0), 0.001f)
+
+        val uniform = IrDetector.detectYPlane(ByteArray(64) { 100 }, 8, 8, 8, sampleStep = 1)
+        assertEquals(0f, uniform.heatmap.intensity(0, 0), 0.001f)
+        assertEquals(0, IrDetector.detectYPlane(ByteArray(0), 4, 4, 4).heatmap.columns)
+    }
+
+    @Test
     fun `handles empty invalid and zero max hotspots inputs`() {
         assertEquals(IrDetection(0.0, 0.0, emptyList()), IrDetector.detectYPlane(ByteArray(0), 4, 4, 4))
         assertEquals(IrDetection(0.0, 0.0, emptyList()), IrDetector.detectYPlane(ByteArray(8), 0, 4, 4))

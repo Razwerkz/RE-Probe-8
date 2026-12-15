@@ -6,7 +6,7 @@ enum class CameraMode(val label: String, val description: String) {
     PCB_LOUPE("PCB LOUPE", "Magnified camera view for board inspection."),
     OCR_BARCODE("OCR / BARCODE", "On-device text and barcode recognition."),
     LOW_LIGHT("NV LOW LIGHT", "Max exposure compensation boost; torch is a separate control."),
-    NIR_UVC("NIR / UVC", "Luminance hotspot readout and external UVC camera availability."),
+    NIR_UVC("NIR / UVC", "False-color IR/NIR viewfinder heatmap with hotspot detection and UVC availability."),
     PWM_VIEWER("PWM / LED", "Frame-rate-limited luminance waveform viewer."),
 }
 
