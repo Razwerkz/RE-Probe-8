@@ -15,6 +15,7 @@ import com.redline.reprobe8.llm.ServerStatus
 import java.io.IOException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.emptyFlow
@@ -453,6 +454,171 @@ class InferenceViewModelTest {
         assertEquals(1, client.fetchModelsCalls)
         assertFalse(after.isRefreshingModels)
     }
+
+    @Test
+    fun `stop generation cancels active stream keeps partial text and marks stopped`() =
+        runTest(testDispatcher) {
+            var cancelled = false
+            val client = FakeLlmClient().apply {
+                streamFactory = {
+                    flow {
+                        try {
+                            emit(ChatStreamEvent.ContentDelta("partial answer"))
+                            awaitCancellation()
+                        } finally {
+                            cancelled = true
+                        }
+                    }
+                }
+            }
+            val viewModel = InferenceViewModel(client)
+            advanceUntilIdle()
+            viewModel.sendMessage("Hello")
+            runCurrent()
+
+            var state = viewModel.uiState.value
+            assertTrue(state.isStreaming)
+            assertEquals("partial answer", state.messages.last().content)
+
+            viewModel.stopGeneration()
+            runCurrent()
+
+            state = viewModel.uiState.value
+            assertFalse(state.isStreaming)
+            assertNull(state.loadingModelId)
+            assertEquals(ChatRole.ASSISTANT, state.messages.last().role)
+            assertEquals("partial answer", state.messages.last().content)
+            assertTrue(state.messages.last().stopped)
+            assertTrue(cancelled)
+        }
+
+    @Test
+    fun `stop generation before first token marks placeholder stopped and allows another prompt`() =
+        runTest(testDispatcher) {
+            var cancelled = false
+            val client = FakeLlmClient().apply {
+                streamFactory = {
+                    flow {
+                        try {
+                            awaitCancellation()
+                        } finally {
+                            cancelled = true
+                        }
+                    }
+                }
+            }
+            val viewModel = InferenceViewModel(client)
+            advanceUntilIdle()
+            viewModel.sendMessage("First")
+            runCurrent()
+            assertTrue(viewModel.uiState.value.isStreaming)
+
+            viewModel.stopGeneration()
+            runCurrent()
+
+            var state = viewModel.uiState.value
+            assertFalse(state.isStreaming)
+            assertTrue(state.messages.last().stopped)
+            assertTrue(cancelled)
+
+            client.streamFactory = {
+                flowOf(
+                    ChatStreamEvent.ContentDelta("second"),
+                    ChatStreamEvent.Completed(
+                        finishReason = "stop",
+                        contentChars = 6,
+                        reasoningChars = 0,
+                        truncated = false,
+                    ),
+                )
+            }
+            viewModel.sendMessage("Second")
+            advanceUntilIdle()
+            state = viewModel.uiState.value
+            assertFalse(state.isStreaming)
+            assertEquals("second", state.messages.last().content)
+            assertEquals(2, client.requests.size)
+        }
+
+    @Test
+    fun `new session clears messages input and context and cancels active stream`() =
+        runTest(testDispatcher) {
+            var cancelled = false
+            val client = FakeLlmClient().apply {
+                streamFactory = {
+                    flow {
+                        try {
+                            emit(ChatStreamEvent.ContentDelta("working"))
+                            awaitCancellation()
+                        } finally {
+                            cancelled = true
+                        }
+                    }
+                }
+            }
+            val viewModel = InferenceViewModel(client)
+            advanceUntilIdle()
+            viewModel.selectModel("gemma-4-E4B-it-Q4_0")
+            viewModel.selectMaxTokens(2048)
+            viewModel.sendMessage("Hello")
+            runCurrent()
+            viewModel.updateInput("draft")
+            assertTrue(viewModel.uiState.value.isStreaming)
+
+            viewModel.newSession()
+            runCurrent()
+
+            val state = viewModel.uiState.value
+            assertTrue(cancelled)
+            assertFalse(state.isStreaming)
+            assertNull(state.loadingModelId)
+            assertTrue(state.messages.isEmpty())
+            assertEquals("", state.input)
+            assertEquals("gemma-4-E4B-it-Q4_0", state.selectedModelId)
+            assertEquals(2048, state.maxTokens)
+            assertEquals(
+                ContextTrimmer.estimateTokens(listOf(ChatMessage.system(INFERENCE_SYSTEM_PROMPT))),
+                state.estimatedContextTokens,
+            )
+        }
+
+    @Test
+    fun `streaming refreshes model statuses so loaded badge updates without manual refresh`() =
+        runTest(testDispatcher) {
+            val unloaded = FALLBACK_MODELS.map { it.copy(status = ModelLoadStatus.UNLOADED) }
+            val loaded = unloaded.map {
+                if (it.id == "Qwen3.5-2B-IQ4_NL") it.copy(status = ModelLoadStatus.LOADED) else it
+            }
+            val client = FakeLlmClient().apply {
+                modelsResult = unloaded
+                streamFactory = {
+                    modelsResult = loaded
+                    flowOf(
+                        ChatStreamEvent.ContentDelta("ok"),
+                        ChatStreamEvent.Completed(
+                            finishReason = "stop",
+                            contentChars = 2,
+                            reasoningChars = 0,
+                            truncated = false,
+                        ),
+                    )
+                }
+            }
+            val viewModel = InferenceViewModel(client)
+            advanceUntilIdle()
+            assertEquals(ModelLoadStatus.UNLOADED, viewModel.uiState.value.selectedModel.status)
+
+            viewModel.sendMessage("Hello")
+            advanceUntilIdle()
+
+            val state = viewModel.uiState.value
+            assertEquals(
+                ModelLoadStatus.LOADED,
+                state.models.first { it.id == "Qwen3.5-2B-IQ4_NL" }.status,
+            )
+            assertEquals(ModelLoadStatus.LOADED, state.selectedModel.status)
+            assertTrue(client.fetchModelsCalls >= 2)
+        }
 
     private class FakeLlmClient : LlmClientApi {
         override var providerInfo: LlmProviderInfo = LOCAL_LLM_PROVIDER_INFO

@@ -18,6 +18,7 @@ import com.redline.reprobe8.llm.LlmProviderInfo
 import com.redline.reprobe8.llm.isGeminiNano
 import com.redline.reprobe8.llm.isBelowRecommendedTokenFloor
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -38,6 +39,7 @@ data class ChatUiMessage(
     val reasoning: String = "",
     val truncated: Boolean = false,
     val suggestedMaxTokens: Int? = null,
+    val stopped: Boolean = false,
     val error: String? = null,
 )
 
@@ -111,6 +113,8 @@ class InferenceViewModel(private val client: LlmClientApi) : ViewModel() {
     val uiState: StateFlow<InferenceUiState> = _uiState.asStateFlow()
 
     private var nextMessageId: Long = 1L
+    private var streamJob: Job? = null
+    private var activeAssistantId: Long? = null
 
     init {
         refreshModels()
@@ -157,6 +161,44 @@ class InferenceViewModel(private val client: LlmClientApi) : ViewModel() {
     fun sendMessage(text: String) {
         updateInput(text)
         sendCurrentInput()
+    }
+
+    /** Cancels the in-flight prompt, keeping any partial response on screen. */
+    fun stopGeneration() {
+        if (!_uiState.value.isStreaming) return
+        val assistantId = activeAssistantId
+        activeAssistantId = null
+        streamJob?.cancel()
+        streamJob = null
+        _uiState.update { state ->
+            state.copy(
+                isStreaming = false,
+                loadingModelId = null,
+                messages = state.messages.map { message ->
+                    if (message.id == assistantId && message.role == ChatRole.ASSISTANT) {
+                        message.copy(stopped = true)
+                    } else {
+                        message
+                    }
+                },
+            )
+        }
+        refreshModels()
+    }
+
+    /** Starts a fresh conversation, cancelling generation and clearing context. */
+    fun newSession() {
+        activeAssistantId = null
+        streamJob?.cancel()
+        streamJob = null
+        _uiState.update { state ->
+            state.copy(
+                input = "",
+                messages = emptyList(),
+                isStreaming = false,
+                loadingModelId = null,
+            )
+        }
     }
 
     /** Entry point for `onSendToInference` payloads from other workbench modes. */
@@ -243,21 +285,38 @@ class InferenceViewModel(private val client: LlmClientApi) : ViewModel() {
             maxTokens = snapshot.maxTokens,
         )
 
-        viewModelScope.launch {
+        activeAssistantId = assistantId
+        var refreshedForLoad = false
+        fun refreshModelStatusOnce() {
+            if (!refreshedForLoad) {
+                refreshedForLoad = true
+                refreshModels()
+            }
+        }
+        streamJob = viewModelScope.launch {
             try {
                 client.streamChat(request).collect { event ->
+                    if (activeAssistantId != assistantId) return@collect
                     when (event) {
-                        is ChatStreamEvent.ToolCallDelta -> Unit
+                        is ChatStreamEvent.ToolCallDelta -> refreshModelStatusOnce()
 
-                        is ChatStreamEvent.ReasoningDelta -> updateAssistant(assistantId) { message ->
-                            message.copy(reasoning = message.reasoning + event.text)
+                        is ChatStreamEvent.ReasoningDelta -> {
+                            refreshModelStatusOnce()
+                            updateAssistant(assistantId) { message ->
+                                message.copy(reasoning = message.reasoning + event.text)
+                            }
                         }
 
-                        is ChatStreamEvent.ContentDelta -> updateAssistant(assistantId) { message ->
-                            message.copy(content = message.content + event.text)
+                        is ChatStreamEvent.ContentDelta -> {
+                            refreshModelStatusOnce()
+                            updateAssistant(assistantId) { message ->
+                                message.copy(content = message.content + event.text)
+                            }
                         }
 
                         is ChatStreamEvent.Completed -> {
+                            activeAssistantId = null
+                            refreshModels()
                             _uiState.update { state ->
                                 state.copy(
                                     isStreaming = false,
@@ -277,26 +336,34 @@ class InferenceViewModel(private val client: LlmClientApi) : ViewModel() {
                         }
                     }
                 }
-                _uiState.update { state ->
-                    if (state.isStreaming) state.copy(isStreaming = false, loadingModelId = null) else state
+                if (activeAssistantId == assistantId) {
+                    activeAssistantId = null
+                    refreshModels()
+                    _uiState.update { state ->
+                        if (state.isStreaming) state.copy(isStreaming = false, loadingModelId = null) else state
+                    }
                 }
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (error: Throwable) {
-                _uiState.update { state ->
-                    state.copy(
-                        isStreaming = false,
-                        loadingModelId = null,
-                        messages = state.messages.map { message ->
-                            if (message.id == assistantId) {
-                                message.copy(
-                                    error = error.message ?: error::class.simpleName ?: "Request failed",
-                                )
-                            } else {
-                                message
-                            }
-                        },
-                    )
+                if (activeAssistantId == assistantId) {
+                    activeAssistantId = null
+                    refreshModels()
+                    _uiState.update { state ->
+                        state.copy(
+                            isStreaming = false,
+                            loadingModelId = null,
+                            messages = state.messages.map { message ->
+                                if (message.id == assistantId) {
+                                    message.copy(
+                                        error = error.message ?: error::class.simpleName ?: "Request failed",
+                                    )
+                                } else {
+                                    message
+                                }
+                            },
+                        )
+                    }
                 }
             }
         }

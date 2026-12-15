@@ -4,6 +4,8 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -17,6 +19,7 @@ import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -38,9 +41,11 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
@@ -77,9 +82,46 @@ fun InferenceScreen(
 
     val listState = rememberLazyListState()
     val lastMessage = state.messages.lastOrNull()
-    LaunchedEffect(state.messages.size, lastMessage?.content?.length, lastMessage?.reasoning?.length) {
-        if (state.messages.isNotEmpty()) {
-            listState.scrollToItem(state.messages.lastIndex)
+    var autoFollow by remember { mutableStateOf(true) }
+
+    LaunchedEffect(state.messages.isEmpty(), lastMessage?.id) {
+        val resetToTail = state.messages.isEmpty() ||
+            (lastMessage?.role == ChatRole.ASSISTANT &&
+                lastMessage.content.isEmpty() &&
+                lastMessage.reasoning.isEmpty() &&
+                !lastMessage.stopped &&
+                lastMessage.error == null)
+        if (resetToTail) {
+            autoFollow = nextAutoFollow(
+                currentlyFollowing = autoFollow,
+                scrolling = false,
+                atBottom = false,
+                resetToTail = true,
+            )
+        }
+    }
+
+    LaunchedEffect(listState) {
+        snapshotFlow { listState.isScrollInProgress }.collect { scrolling ->
+            autoFollow = nextAutoFollow(
+                currentlyFollowing = autoFollow,
+                scrolling = scrolling,
+                atBottom = listState.isAtBottom(),
+            )
+        }
+    }
+
+    LaunchedEffect(
+        state.messages.size,
+        lastMessage?.content?.length,
+        lastMessage?.reasoning?.length,
+        autoFollow,
+    ) {
+        if (autoFollow && !listState.isScrollInProgress && state.messages.isNotEmpty()) {
+            listState.scrollToItem(
+                index = state.messages.lastIndex,
+                scrollOffset = Int.MAX_VALUE,
+            )
         }
     }
 
@@ -95,6 +137,7 @@ fun InferenceScreen(
             onSelectModel = viewModel::selectModel,
             onRefreshModels = viewModel::refreshModels,
             onSelectMaxTokens = viewModel::selectMaxTokens,
+            onNewSession = viewModel::newSession,
         )
 
         Box(modifier = Modifier.weight(1f)) {
@@ -103,7 +146,26 @@ fun InferenceScreen(
             } else {
                 LazyColumn(
                     state = listState,
-                    modifier = Modifier.fillMaxSize(),
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .pointerInput(listState) {
+                            awaitEachGesture {
+                                val down = awaitFirstDown(requireUnconsumed = false)
+                                while (true) {
+                                    val event = awaitPointerEvent()
+                                    val change = event.changes.firstOrNull { it.id == down.id } ?: break
+                                    if ((change.position - down.position).getDistance() > viewConfiguration.touchSlop) {
+                                        autoFollow = nextAutoFollow(
+                                            currentlyFollowing = autoFollow,
+                                            scrolling = true,
+                                            atBottom = false,
+                                            userDragStarted = true,
+                                        )
+                                    }
+                                    if (!change.pressed) break
+                                }
+                            }
+                        },
                     contentPadding = PaddingValues(horizontal = 12.dp, vertical = 12.dp),
                     verticalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
@@ -124,6 +186,7 @@ fun InferenceScreen(
             isStreaming = state.isStreaming,
             onInputChange = viewModel::updateInput,
             onSend = { viewModel.sendMessage() },
+            onStop = viewModel::stopGeneration,
         )
     }
 }
@@ -135,6 +198,7 @@ private fun InferenceControls(
     onSelectModel: (String) -> Unit,
     onRefreshModels: () -> Unit,
     onSelectMaxTokens: (Int) -> Unit,
+    onNewSession: () -> Unit,
 ) {
     Surface(
         modifier = Modifier.fillMaxWidth(),
@@ -156,6 +220,7 @@ private fun InferenceControls(
                 ModelPicker(
                     state = state,
                     onSelectModel = onSelectModel,
+                    onOpen = onRefreshModels,
                     modifier = Modifier.weight(1f),
                 )
                 Spacer(Modifier.width(6.dp))
@@ -223,6 +288,19 @@ private fun InferenceControls(
                     style = MaterialTheme.typography.labelSmall,
                     color = ReProbeColors.TextSecondary,
                 )
+                Spacer(Modifier.width(4.dp))
+                val canStartNewSession = state.messages.isNotEmpty() || state.isStreaming || state.input.isNotEmpty()
+                TextButton(
+                    onClick = onNewSession,
+                    enabled = canStartNewSession,
+                    contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp),
+                ) {
+                    Text(
+                        text = "NEW SESSION",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = if (canStartNewSession) ReProbeColors.Crimson else ReProbeColors.TextSecondary,
+                    )
+                }
             }
             Spacer(Modifier.height(4.dp))
             Box(
@@ -249,6 +327,7 @@ private fun InferenceControls(
 private fun ModelPicker(
     state: InferenceUiState,
     onSelectModel: (String) -> Unit,
+    onOpen: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     var expanded by remember { mutableStateOf(false) }
@@ -256,7 +335,10 @@ private fun ModelPicker(
 
     Box(modifier = modifier) {
         OutlinedButton(
-            onClick = { expanded = true },
+            onClick = {
+                expanded = true
+                onOpen()
+            },
             modifier = Modifier.fillMaxWidth(),
             border = BorderStroke(1.dp, ReProbeColors.Border),
             contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
@@ -480,6 +562,15 @@ private fun MessageBubble(
                     )
                 }
 
+                if (message.stopped) {
+                    Spacer(Modifier.height(6.dp))
+                    Text(
+                        text = "STOPPED // Generation cancelled.",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = ReProbeColors.Warning,
+                    )
+                }
+
                 if (message.error != null) {
                     Spacer(Modifier.height(6.dp))
                     Text(
@@ -494,6 +585,7 @@ private fun MessageBubble(
                     loadingModelId == null &&
                     message.error == null &&
                     !message.truncated &&
+                    !message.stopped &&
                     message.content.isEmpty() &&
                     message.reasoning.isEmpty()
                 ) {
@@ -590,6 +682,7 @@ private fun Composer(
     isStreaming: Boolean,
     onInputChange: (String) -> Unit,
     onSend: () -> Unit,
+    onStop: () -> Unit,
 ) {
     Surface(
         modifier = Modifier.fillMaxWidth(),
@@ -620,16 +713,24 @@ private fun Composer(
             )
             Spacer(Modifier.width(8.dp))
             Button(
-                onClick = onSend,
-                enabled = !isStreaming && input.isNotBlank(),
+                onClick = if (isStreaming) onStop else onSend,
+                enabled = isStreaming || input.isNotBlank(),
                 contentPadding = PaddingValues(horizontal = 14.dp, vertical = 12.dp),
             ) {
                 Text(
-                    text = if (isStreaming) "WAIT" else "SEND",
+                    text = if (isStreaming) "STOP" else "SEND",
                     style = MaterialTheme.typography.labelMedium,
                     color = Color.White,
                 )
             }
         }
     }
+}
+
+private fun LazyListState.isAtBottom(): Boolean {
+    val layout = layoutInfo
+    if (layout.totalItemsCount == 0) return true
+    val lastVisible = layout.visibleItemsInfo.lastOrNull() ?: return false
+    return lastVisible.index == layout.totalItemsCount - 1 &&
+        lastVisible.offset + lastVisible.size <= layout.viewportEndOffset + 1
 }
