@@ -52,6 +52,7 @@ class CameraIrOverlayTest {
                 IrPreviewOverlay(
                     frame = frame,
                     mirrored = false,
+                    externalInput = true,
                     externalAvailable = false,
                     topInset = 0.dp,
                 )
@@ -77,6 +78,7 @@ class CameraIrOverlayTest {
                 IrPreviewOverlay(
                     frame = frame,
                     mirrored = true,
+                    externalInput = true,
                     externalAvailable = true,
                     topInset = 0.dp,
                 )
@@ -85,5 +87,24 @@ class CameraIrOverlayTest {
 
         compose.onNodeWithText("IR HOTSPOTS: NONE").assertIsDisplayed()
         compose.onNodeWithText("UVC: AVAILABLE").assertIsDisplayed()
+    }
+
+    @Test
+    fun builtInCameraShowsHardwareLimitationInsteadOfIrHotspots() {
+        compose.setContent {
+            Box(modifier = Modifier.size(320.dp, 240.dp)) {
+                IrPreviewOverlay(
+                    frame = null,
+                    mirrored = false,
+                    externalInput = false,
+                    externalAvailable = false,
+                    topInset = 0.dp,
+                )
+            }
+        }
+
+        compose.onNodeWithText("IR DETECTION UNAVAILABLE").assertIsDisplayed()
+        compose.onNodeWithText("IR HOTSPOTS: NONE").assertDoesNotExist()
+        compose.onNodeWithText("UVC: NOT EXPOSED").assertDoesNotExist()
     }
 }

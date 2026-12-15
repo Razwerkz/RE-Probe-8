@@ -218,6 +218,7 @@ fun CameraScreen(modifier: Modifier = Modifier) {
                     onBarcodes = { values -> mainExecutor.execute { barcodeValues = values } },
                     onLuminance = { stats -> mainExecutor.execute { luminance = stats } },
                     onIrFrame = { frame -> mainExecutor.execute { irFrame = frame } },
+                    irExternalInput = lens == CameraLens.EXTERNAL,
                     onPwmSample = { sample ->
                         mainExecutor.execute {
                             pwmTrace.add(sample)
@@ -276,6 +277,7 @@ fun CameraScreen(modifier: Modifier = Modifier) {
                 IrPreviewOverlay(
                     frame = irFrame,
                     mirrored = lens == CameraLens.FRONT,
+                    externalInput = lens == CameraLens.EXTERNAL,
                     externalAvailable = externalAvailable,
                     topInset = 48.dp,
                 )
@@ -469,6 +471,7 @@ fun CameraScreen(modifier: Modifier = Modifier) {
                 IrPreviewOverlay(
                     frame = irFrame,
                     mirrored = lens == CameraLens.FRONT,
+                    externalInput = lens == CameraLens.EXTERNAL,
                     externalAvailable = externalAvailable,
                     topInset = 8.dp,
                 )
@@ -571,10 +574,38 @@ private fun TorchButton(
 internal fun IrPreviewOverlay(
     frame: IrFrameSnapshot?,
     mirrored: Boolean,
+    externalInput: Boolean,
     externalAvailable: Boolean,
     topInset: Dp,
     modifier: Modifier = Modifier,
 ) {
+    if (!externalInput) {
+        Box(modifier = modifier.fillMaxSize()) {
+            Surface(
+                modifier = Modifier
+                    .align(Alignment.Center)
+                    .padding(16.dp),
+                shape = RoundedCornerShape(8.dp),
+                color = Color.Black.copy(alpha = 0.78f),
+                border = BorderStroke(1.dp, ReProbeColors.Warning.copy(alpha = 0.6f)),
+            ) {
+                Column(modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp)) {
+                    Text(
+                        text = "IR DETECTION UNAVAILABLE",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = ReProbeColors.Warning,
+                    )
+                    Spacer(Modifier.height(4.dp))
+                    Text(
+                        text = "Built-in RGB cameras have IR-cut filters and cannot distinguish IR from visible light. Select UVC / EXTERNAL with an IR or thermal camera.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = ReProbeColors.TextPrimary,
+                    )
+                }
+            }
+        }
+        return
+    }
     val raster = remember(frame, mirrored) {
         val snapshot = frame ?: return@remember null
         IrRasterizer.render(
@@ -773,9 +804,9 @@ private fun CameraModeControls(
         }
 
         CameraMode.NIR_UVC -> {
-            SectionTitle("NIR / UVC", "IR VIEWFINDER")
+            SectionTitle("NIR / UVC", "UVC IR INPUT")
             Text(
-                text = "IR/NIR contrast is rendered as a false-color heatmap over the preview; detected hotspots are reticle-marked.",
+                text = "Select UVC / EXTERNAL with an IR or thermal camera to view it in false color. Built-in RGB cameras have IR-cut filters and are not treated as IR detectors.",
                 style = MaterialTheme.typography.labelSmall,
                 color = ReProbeColors.TextSecondary,
             )
@@ -808,6 +839,7 @@ private fun createFrameAnalyzer(
     onBarcodes: (List<String>) -> Unit,
     onLuminance: (LuminanceStats) -> Unit,
     onIrFrame: (IrFrameSnapshot) -> Unit,
+    irExternalInput: Boolean,
     onPwmSample: (Double) -> Unit,
 ): ImageAnalysis.Analyzer {
     val ocrThrottle = FrameThrottle(300L)
@@ -848,54 +880,67 @@ private fun createFrameAnalyzer(
             }
 
             CameraMode.NIR_UVC, CameraMode.PWM_VIEWER -> {
-                val now = SystemClock.elapsedRealtime()
-                if (!luminanceThrottle.shouldProcess(now)) {
+                if (mode == CameraMode.NIR_UVC && !irExternalInput) {
                     image.close()
                 } else {
-                    val plane = image.planes.firstOrNull()
-                    if (plane != null) {
-                        val buffer = plane.buffer.duplicate()
-                        buffer.rewind()
-                        val size = buffer.remaining()
-                        if (yBuffer.size < size) yBuffer = ByteArray(size)
-                        if (size > 0) buffer.get(yBuffer, 0, size)
-                        if (mode == CameraMode.NIR_UVC) {
-                            val detection = IrDetector.detectYPlane(
-                                data = yBuffer,
-                                width = image.width,
-                                height = image.height,
-                                rowStride = plane.rowStride,
-                                pixelStride = plane.pixelStride,
-                                dataSize = size,
-                            )
-                            onIrFrame(
-                                IrFrameSnapshot(
-                                    detection = detection,
-                                    imageWidth = image.width,
-                                    imageHeight = image.height,
-                                    rotationDegrees = image.imageInfo.rotationDegrees,
-                                ),
-                            )
-                        } else {
-                            val stats = LuminanceAnalyzer.analyzeYPlane(
-                                data = yBuffer,
-                                width = image.width,
-                                height = image.height,
-                                rowStride = plane.rowStride,
-                                pixelStride = plane.pixelStride,
-                                dataSize = size,
-                            )
-                            onLuminance(stats)
-                            onPwmSample(stats.average)
+                    val now = SystemClock.elapsedRealtime()
+                    if (!luminanceThrottle.shouldProcess(now)) {
+                        image.close()
+                    } else {
+                        val plane = image.planes.firstOrNull()
+                        if (plane != null) {
+                            val (nextY, size) = readPlaneBuffer(plane, yBuffer)
+                            yBuffer = nextY
+                            if (mode == CameraMode.NIR_UVC) {
+                                val detection = IrDetector.detectYPlane(
+                                    data = yBuffer,
+                                    width = image.width,
+                                    height = image.height,
+                                    rowStride = plane.rowStride,
+                                    pixelStride = plane.pixelStride,
+                                    dataSize = size,
+                                )
+                                onIrFrame(
+                                    IrFrameSnapshot(
+                                        detection = detection,
+                                        imageWidth = image.width,
+                                        imageHeight = image.height,
+                                        rotationDegrees = image.imageInfo.rotationDegrees,
+                                    ),
+                                )
+                            } else {
+                                val stats = LuminanceAnalyzer.analyzeYPlane(
+                                    data = yBuffer,
+                                    width = image.width,
+                                    height = image.height,
+                                    rowStride = plane.rowStride,
+                                    pixelStride = plane.pixelStride,
+                                    dataSize = size,
+                                )
+                                onLuminance(stats)
+                                onPwmSample(stats.average)
+                            }
                         }
+                        image.close()
                     }
-                    image.close()
                 }
             }
 
             else -> image.close()
         }
     }
+}
+
+private fun readPlaneBuffer(
+    plane: ImageProxy.PlaneProxy,
+    existing: ByteArray,
+): Pair<ByteArray, Int> {
+    val buffer = plane.buffer.duplicate()
+    buffer.rewind()
+    val size = buffer.remaining()
+    val target = if (existing.size < size) ByteArray(size) else existing
+    if (size > 0) buffer.get(target, 0, size)
+    return target to size
 }
 
 private suspend fun awaitCameraProvider(context: Context): ProcessCameraProvider =
