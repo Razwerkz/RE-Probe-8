@@ -22,6 +22,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -602,32 +603,41 @@ fun CameraScreen(modifier: Modifier = Modifier) {
 
 
 @Composable
-private fun TorchControl(
+private fun TorchToggleButton(
     cameraReady: Boolean,
     flashAvailable: Boolean,
     torchOn: Boolean,
-    torchStrengthLevel: Int,
-    torchMaxStrengthLevel: Int,
     onToggleTorch: () -> Unit,
-    onTorchStrengthChange: (Int) -> Unit,
+    modifier: Modifier = Modifier,
 ) {
     val label = when {
         !cameraReady -> "TORCH OFF"
         !flashAvailable -> "TORCH UNAVAILABLE"
-        torchOn -> "TORCH ON"
-        else -> "TORCH OFF"
+        torchOn -> "TORCH ON — TAP TO TURN OFF"
+        else -> "ENABLE TORCH"
     }
-    TextButton(onClick = onToggleTorch, enabled = cameraReady && flashAvailable) {
+    Button(
+        onClick = onToggleTorch,
+        enabled = cameraReady && flashAvailable,
+        modifier = modifier,
+        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
+    ) {
         Text(
             text = label,
             style = MaterialTheme.typography.labelSmall,
-            color = when {
-                !cameraReady || !flashAvailable -> ReProbeColors.TextSecondary
-                torchOn -> ReProbeColors.Warning
-                else -> ReProbeColors.Crimson
-            },
+            color = Color.White,
         )
     }
+}
+
+@Composable
+private fun TorchIntensityControl(
+    cameraReady: Boolean,
+    flashAvailable: Boolean,
+    torchStrengthLevel: Int,
+    torchMaxStrengthLevel: Int,
+    onTorchStrengthChange: (Int) -> Unit,
+) {
     val sliderMax = torchMaxStrengthLevel.coerceAtLeast(2)
     val effectiveLevel = CameraTuning.clampTorchStrength(torchStrengthLevel, torchMaxStrengthLevel)
     val intensityDetail = when {
@@ -636,6 +646,7 @@ private fun TorchControl(
         torchMaxStrengthLevel == 1 -> "FIXED"
         else -> "LEVEL $effectiveLevel / $torchMaxStrengthLevel"
     }
+    Spacer(Modifier.height(8.dp))
     Row(
         modifier = Modifier.fillMaxWidth(),
         verticalAlignment = Alignment.CenterVertically,
@@ -697,13 +708,18 @@ private fun CameraModeControls(
                 onValueChange = onZoomChange,
                 valueRange = 0f..1f,
             )
-            TorchControl(
+            TorchToggleButton(
                 cameraReady = cameraReady,
                 flashAvailable = flashAvailable,
                 torchOn = torchOn,
+                onToggleTorch = onToggleTorch,
+                modifier = Modifier.fillMaxWidth(),
+            )
+            TorchIntensityControl(
+                cameraReady = cameraReady,
+                flashAvailable = flashAvailable,
                 torchStrengthLevel = torchStrengthLevel,
                 torchMaxStrengthLevel = torchMaxStrengthLevel,
-                onToggleTorch = onToggleTorch,
                 onTorchStrengthChange = onTorchStrengthChange,
             )
         }
@@ -720,24 +736,35 @@ private fun CameraModeControls(
 
         CameraMode.LOW_LIGHT -> {
             SectionTitle("NV LOW LIGHT BOOST", "EXPOSURE $exposureMin..$exposureMax")
-            Button(
-                onClick = onToggleBoost,
-                enabled = cameraReady,
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                Text(
-                    text = if (lowLightBoost) "BOOST ON — TAP TO RESET" else "ENABLE LOW LIGHT BOOST",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = Color.White,
+                Button(
+                    onClick = onToggleBoost,
+                    enabled = cameraReady,
+                    modifier = Modifier.weight(1f),
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
+                ) {
+                    Text(
+                        text = if (lowLightBoost) "BOOST ON — TAP TO RESET" else "ENABLE LOW LIGHT BOOST",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = Color.White,
+                    )
+                }
+                TorchToggleButton(
+                    cameraReady = cameraReady,
+                    flashAvailable = flashAvailable,
+                    torchOn = torchOn,
+                    onToggleTorch = onToggleTorch,
+                    modifier = Modifier.weight(1f),
                 )
             }
-            Spacer(Modifier.height(6.dp))
-            TorchControl(
+            TorchIntensityControl(
                 cameraReady = cameraReady,
                 flashAvailable = flashAvailable,
-                torchOn = torchOn,
                 torchStrengthLevel = torchStrengthLevel,
                 torchMaxStrengthLevel = torchMaxStrengthLevel,
-                onToggleTorch = onToggleTorch,
                 onTorchStrengthChange = onTorchStrengthChange,
             )
         }
