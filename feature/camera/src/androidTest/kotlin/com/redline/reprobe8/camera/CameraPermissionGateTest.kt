@@ -20,7 +20,7 @@ class CameraPermissionGateTest {
 
         compose.onNodeWithText("CAMERA NEEDED").assertIsDisplayed()
         compose.onNodeWithText("GRANT CAMERA ACCESS").assertIsDisplayed()
-        compose.onNodeWithText("PCB LOUPE").assertDoesNotExist()
+        compose.onNodeWithText("VIEWFINDER").assertDoesNotExist()
         compose.onNodeWithText("OCR / BARCODE").assertDoesNotExist()
         compose.onNodeWithText("WIFI AR").assertDoesNotExist()
     }

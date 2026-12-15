@@ -10,7 +10,7 @@ class CameraPlugin : ProbePlugin {
     override val mode: ProbeMode = ProbeMode.CAMERA
     override val status: PluginStatus = PluginStatus.ACTIVE
     override val summary: String =
-        "Camera probes: PCB loupe, OCR/barcode, NV low-light boost and auto Wi-Fi AR signal snapshots."
+        "Camera probes: viewfinder, OCR/barcode, NV low-light boost and auto Wi-Fi AR signal snapshots."
     override val requiredPermissions: List<String> =
         listOf(PERMISSION_CAMERA, DeclaredPermissions.ACCESS_FINE_LOCATION)
 

@@ -11,7 +11,7 @@ class CameraModelsTest {
     @Test
     fun `modes cover required camera tools in order`() {
         assertEquals(
-            listOf("PCB LOUPE", "OCR / BARCODE", "NV LOW LIGHT", "WIFI AR"),
+            listOf("VIEWFINDER", "OCR / BARCODE", "NV LOW LIGHT", "WIFI AR"),
             CameraMode.entries.map { it.label },
         )
     }

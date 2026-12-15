@@ -547,7 +547,7 @@ fun CameraScreen(modifier: Modifier = Modifier) {
 
         Spacer(Modifier.height(14.dp))
         Text(
-            text = "Camera analysis is passive and read-only. Torch and low-light exposure boost are independent controls available in PCB LOUPE / NV LOW LIGHT; torch requires an available flash unit. Mode or lens changes clear live readings.",
+            text = "Camera analysis is passive and read-only. Torch and low-light exposure boost are independent controls available in VIEWFINDER / NV LOW LIGHT; torch requires an available flash unit. Mode or lens changes clear live readings.",
             style = MaterialTheme.typography.labelSmall,
             color = ReProbeColors.TextSecondary,
         )
@@ -604,7 +604,7 @@ private fun CameraModeControls(
 ) {
     when (mode) {
         CameraMode.PCB_LOUPE -> {
-            SectionTitle("PCB LOUPE", "ZOOM ${(zoom * 100).toInt()}%")
+            SectionTitle("VIEWFINDER", "ZOOM ${(zoom * 100).toInt()}%")
             Slider(
                 value = zoom,
                 onValueChange = onZoomChange,

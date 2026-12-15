@@ -3,7 +3,7 @@ package com.redline.reprobe8.camera
 const val PERMISSION_CAMERA = "android.permission.CAMERA"
 
 enum class CameraMode(val label: String, val description: String) {
-    PCB_LOUPE("PCB LOUPE", "Magnified camera view for board inspection."),
+    PCB_LOUPE("VIEWFINDER", "Camera viewfinder with zoom and torch."),
     OCR_BARCODE("OCR / BARCODE", "On-device text and barcode recognition."),
     LOW_LIGHT("NV LOW LIGHT", "Max exposure compensation boost; torch is a separate control."),
     WIFI_AR("WIFI AR", "Auto-pin connected Wi-Fi RSSI and latency every 10 s at the viewfinder."),
