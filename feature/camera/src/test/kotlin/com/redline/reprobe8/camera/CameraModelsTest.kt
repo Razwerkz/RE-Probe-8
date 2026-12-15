@@ -11,7 +11,7 @@ class CameraModelsTest {
     @Test
     fun `modes cover required camera tools in order`() {
         assertEquals(
-            listOf("PCB LOUPE", "OCR / BARCODE", "NV LOW LIGHT", "NIR / UVC", "PWM / LED"),
+            listOf("PCB LOUPE", "OCR / BARCODE", "NV LOW LIGHT", "PWM / LED"),
             CameraMode.entries.map { it.label },
         )
     }
@@ -129,7 +129,6 @@ class CameraModelsTest {
         assertTrue(CameraTuning.shouldEnableTorch(CameraMode.PCB_LOUPE, torchRequested = true))
         assertFalse(CameraTuning.shouldEnableTorch(CameraMode.PCB_LOUPE, torchRequested = false))
         assertFalse(CameraTuning.shouldEnableTorch(CameraMode.OCR_BARCODE, torchRequested = true))
-        assertFalse(CameraTuning.shouldEnableTorch(CameraMode.NIR_UVC, torchRequested = true))
         assertFalse(CameraTuning.shouldEnableTorch(CameraMode.PWM_VIEWER, torchRequested = true))
     }
 
@@ -156,10 +155,6 @@ class CameraModelsTest {
         assertEquals(
             CameraModeSwitchState(torchOn = false, lowLightBoost = false),
             CameraTuning.stateAfterModeSwitch(CameraMode.OCR_BARCODE, torchOn = true, lowLightBoost = true),
-        )
-        assertEquals(
-            CameraModeSwitchState(torchOn = false, lowLightBoost = false),
-            CameraTuning.stateAfterModeSwitch(CameraMode.NIR_UVC, torchOn = true, lowLightBoost = true),
         )
         assertEquals(
             CameraModeSwitchState(torchOn = false, lowLightBoost = false),

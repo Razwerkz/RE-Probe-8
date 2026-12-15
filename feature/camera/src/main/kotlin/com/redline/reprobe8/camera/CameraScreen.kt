@@ -2,7 +2,6 @@ package com.redline.reprobe8.camera
 
 import android.content.Context
 import android.content.pm.PackageManager
-import android.graphics.Bitmap
 import android.os.SystemClock
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -52,22 +51,13 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.clipToBounds
-import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.FilterQuality
 import androidx.compose.ui.graphics.Path
-import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
-import androidx.compose.ui.unit.Dp
-import androidx.compose.ui.unit.IntOffset
-import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import kotlin.math.roundToInt
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.LocalLifecycleOwner
@@ -124,7 +114,6 @@ fun CameraScreen(modifier: Modifier = Modifier) {
     var lens by rememberSaveable { mutableStateOf(CameraLens.BACK) }
     var status by remember { mutableStateOf<String?>(null) }
     var cameraReady by remember { mutableStateOf(false) }
-    var externalAvailable by remember { mutableStateOf(false) }
     var flashAvailable by remember { mutableStateOf(false) }
     var cameraRef by remember { mutableStateOf<Camera?>(null) }
     var analysisRef by remember { mutableStateOf<ImageAnalysis?>(null) }
@@ -138,7 +127,6 @@ fun CameraScreen(modifier: Modifier = Modifier) {
     var ocrText by remember { mutableStateOf("") }
     var barcodeValues by remember { mutableStateOf<List<String>>(emptyList()) }
     var luminance by remember { mutableStateOf(LuminanceStats(0.0, 0.0)) }
-    var irFrame by remember { mutableStateOf<IrFrameSnapshot?>(null) }
     val pwmTrace = remember { PwmTrace(capacity = 120) }
     var pwmPoints by remember { mutableStateOf<List<Float>>(emptyList()) }
 
@@ -146,7 +134,6 @@ fun CameraScreen(modifier: Modifier = Modifier) {
         ocrText = ""
         barcodeValues = emptyList()
         luminance = LuminanceStats(0.0, 0.0)
-        irFrame = null
         pwmTrace.clear()
         pwmPoints = emptyList()
     }
@@ -178,25 +165,9 @@ fun CameraScreen(modifier: Modifier = Modifier) {
             return@LaunchedEffect
         }
         providerRef = provider
-        val infos = runCatching { provider.availableCameraInfos }.getOrDefault(emptyList())
-        val hasExternal = infos.any { it.lensFacing == CameraSelector.LENS_FACING_EXTERNAL }
-        externalAvailable = hasExternal
-        if (lens == CameraLens.EXTERNAL && !hasExternal) {
-            safely { analysisRef?.clearAnalyzer() }
-            analysisRef = null
-            safely { provider.unbindAll() }
-            torchOn = false
-            status = "UVC / EXTERNAL camera is not exposed by Android on this device."
-            return@LaunchedEffect
-        }
         val selector = when (lens) {
             CameraLens.BACK -> CameraSelector.DEFAULT_BACK_CAMERA
             CameraLens.FRONT -> CameraSelector.DEFAULT_FRONT_CAMERA
-            CameraLens.EXTERNAL -> CameraSelector.Builder()
-                .addCameraFilter { cameraInfos ->
-                    cameraInfos.filter { it.lensFacing == CameraSelector.LENS_FACING_EXTERNAL }
-                }
-                .build()
         }
         try {
             analysisRef?.clearAnalyzer()
@@ -217,8 +188,6 @@ fun CameraScreen(modifier: Modifier = Modifier) {
                     onOcrText = { text -> mainExecutor.execute { ocrText = text } },
                     onBarcodes = { values -> mainExecutor.execute { barcodeValues = values } },
                     onLuminance = { stats -> mainExecutor.execute { luminance = stats } },
-                    onIrFrame = { frame -> mainExecutor.execute { irFrame = frame } },
-                    irExternalInput = lens == CameraLens.EXTERNAL,
                     onPwmSample = { sample ->
                         mainExecutor.execute {
                             pwmTrace.add(sample)
@@ -273,15 +242,6 @@ fun CameraScreen(modifier: Modifier = Modifier) {
                 factory = { previewView },
                 modifier = Modifier.fillMaxSize(),
             )
-            if (mode == CameraMode.NIR_UVC && cameraReady) {
-                IrPreviewOverlay(
-                    frame = irFrame,
-                    mirrored = lens == CameraLens.FRONT,
-                    externalInput = lens == CameraLens.EXTERNAL,
-                    externalAvailable = externalAvailable,
-                    topInset = 48.dp,
-                )
-            }
             Row(
                 modifier = Modifier
                     .align(Alignment.TopCenter)
@@ -448,12 +408,6 @@ fun CameraScreen(modifier: Modifier = Modifier) {
                 )
             }
         }
-        Spacer(Modifier.height(4.dp))
-        Text(
-            text = "UVC / external camera: ${if (externalAvailable) "AVAILABLE" else "NOT EXPOSED"}",
-            style = MaterialTheme.typography.labelSmall,
-            color = if (externalAvailable) ReProbeColors.Online else ReProbeColors.TextSecondary,
-        )
 
         Spacer(Modifier.height(12.dp))
         Box(
@@ -467,15 +421,6 @@ fun CameraScreen(modifier: Modifier = Modifier) {
                 factory = { previewView },
                 modifier = Modifier.fillMaxSize(),
             )
-            if (mode == CameraMode.NIR_UVC && cameraReady) {
-                IrPreviewOverlay(
-                    frame = irFrame,
-                    mirrored = lens == CameraLens.FRONT,
-                    externalInput = lens == CameraLens.EXTERNAL,
-                    externalAvailable = externalAvailable,
-                    topInset = 8.dp,
-                )
-            }
             Surface(
                 modifier = Modifier
                     .align(Alignment.TopEnd)
@@ -571,174 +516,6 @@ private fun TorchButton(
 }
 
 @Composable
-internal fun IrPreviewOverlay(
-    frame: IrFrameSnapshot?,
-    mirrored: Boolean,
-    externalInput: Boolean,
-    externalAvailable: Boolean,
-    topInset: Dp,
-    modifier: Modifier = Modifier,
-) {
-    if (!externalInput) {
-        Box(modifier = modifier.fillMaxSize()) {
-            Surface(
-                modifier = Modifier
-                    .align(Alignment.Center)
-                    .padding(16.dp),
-                shape = RoundedCornerShape(8.dp),
-                color = Color.Black.copy(alpha = 0.78f),
-                border = BorderStroke(1.dp, ReProbeColors.Warning.copy(alpha = 0.6f)),
-            ) {
-                Column(modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp)) {
-                    Text(
-                        text = "IR DETECTION UNAVAILABLE",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = ReProbeColors.Warning,
-                    )
-                    Spacer(Modifier.height(4.dp))
-                    Text(
-                        text = "Built-in RGB cameras have IR-cut filters and cannot distinguish IR from visible light. Select UVC / EXTERNAL with an IR or thermal camera.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = ReProbeColors.TextPrimary,
-                    )
-                }
-            }
-        }
-        return
-    }
-    val raster = remember(frame, mirrored) {
-        val snapshot = frame ?: return@remember null
-        IrRasterizer.render(
-            heatmap = snapshot.detection.heatmap,
-            rotationDegrees = snapshot.rotationDegrees,
-            mirrored = mirrored,
-        )
-    }
-    val rasterBitmap = remember(raster) {
-        if (raster == null || raster.width <= 0 || raster.height <= 0) return@remember null
-        runCatching {
-            Bitmap.createBitmap(
-                raster.argb,
-                raster.width,
-                raster.height,
-                Bitmap.Config.ARGB_8888,
-            ).asImageBitmap()
-        }.getOrNull()
-    }
-    Box(modifier = modifier.fillMaxSize()) {
-        Canvas(modifier = Modifier.fillMaxSize().clipToBounds()) {
-            val snapshot = frame ?: return@Canvas
-            if (size.width <= 0f || size.height <= 0f) return@Canvas
-            val bitmap = rasterBitmap
-            if (bitmap != null) {
-                drawRect(color = Color.Black.copy(alpha = 0.35f))
-                val destination = irImageDestinationRect(
-                    imageWidth = snapshot.imageWidth,
-                    imageHeight = snapshot.imageHeight,
-                    rotationDegrees = snapshot.rotationDegrees,
-                    viewWidth = size.width,
-                    viewHeight = size.height,
-                )
-                drawImage(
-                    image = bitmap,
-                    srcOffset = IntOffset.Zero,
-                    srcSize = IntSize(bitmap.width, bitmap.height),
-                    dstOffset = IntOffset(
-                        destination.left.roundToInt(),
-                        destination.top.roundToInt(),
-                    ),
-                    dstSize = IntSize(
-                        destination.width.roundToInt().coerceAtLeast(1),
-                        destination.height.roundToInt().coerceAtLeast(1),
-                    ),
-                    filterQuality = FilterQuality.Low,
-                )
-            }
-            val minHalf = 18.dp.toPx()
-            for (hotspot in snapshot.detection.hotspots) {
-                val mapped = mapIrHotspotToView(
-                    hotspot = hotspot,
-                    imageWidth = snapshot.imageWidth,
-                    imageHeight = snapshot.imageHeight,
-                    rotationDegrees = snapshot.rotationDegrees,
-                    mirrored = mirrored,
-                    viewWidth = size.width,
-                    viewHeight = size.height,
-                )
-                val cx = mapped.centerX
-                val cy = mapped.centerY
-                if (cx < -minHalf || cx > size.width + minHalf || cy < -minHalf || cy > size.height + minHalf) {
-                    continue
-                }
-                val halfW = maxOf(mapped.width / 2f, minHalf)
-                val halfH = maxOf(mapped.height / 2f, minHalf)
-                val left = (cx - halfW).coerceAtLeast(0f)
-                val top = (cy - halfH).coerceAtLeast(0f)
-                val right = (cx + halfW).coerceAtMost(size.width)
-                val bottom = (cy + halfH).coerceAtMost(size.height)
-                val rectSize = Size((right - left).coerceAtLeast(0f), (bottom - top).coerceAtLeast(0f))
-                if (rectSize.width <= 0f || rectSize.height <= 0f) continue
-                drawRect(
-                    color = Color.White.copy(alpha = 0.85f),
-                    topLeft = Offset(left, top),
-                    size = rectSize,
-                    style = Stroke(width = 1.5.dp.toPx()),
-                )
-                val cross = 10.dp.toPx()
-                drawLine(
-                    color = Color.White.copy(alpha = 0.85f),
-                    start = Offset(cx - cross, cy),
-                    end = Offset(cx + cross, cy),
-                    strokeWidth = 1.5.dp.toPx(),
-                )
-                drawLine(
-                    color = Color.White.copy(alpha = 0.85f),
-                    start = Offset(cx, cy - cross),
-                    end = Offset(cx, cy + cross),
-                    strokeWidth = 1.5.dp.toPx(),
-                )
-            }
-        }
-        val detection = frame?.detection
-        val hotspotCount = detection?.hotspots?.size
-        Surface(
-            modifier = Modifier
-                .align(Alignment.TopStart)
-                .padding(top = topInset, start = 8.dp, end = 8.dp),
-            shape = RoundedCornerShape(6.dp),
-            color = Color.Black.copy(alpha = 0.68f),
-            border = BorderStroke(1.dp, ReProbeColors.Border),
-        ) {
-            Column(modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp)) {
-                Text(
-                    text = when (hotspotCount) {
-                        null -> "IR HOTSPOTS: SCANNING…"
-                        0 -> "IR HOTSPOTS: NONE"
-                        else -> "IR HOTSPOTS: $hotspotCount"
-                    },
-                    style = MaterialTheme.typography.labelSmall,
-                    color = if (hotspotCount != null && hotspotCount > 0) ReProbeColors.Warning else ReProbeColors.TextSecondary,
-                )
-                Text(
-                    text = if (detection != null) {
-                        String.format(Locale.US, "LUM %.1f · PEAK %.1f", detection.average, detection.peak)
-                    } else {
-                        "LUM — · PEAK —"
-                    },
-                    style = MaterialTheme.typography.labelSmall,
-                    color = ReProbeColors.TextSecondary,
-                )
-                Text(
-                    text = "UVC: ${if (externalAvailable) "AVAILABLE" else "NOT EXPOSED"}",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = if (externalAvailable) ReProbeColors.Online else ReProbeColors.TextSecondary,
-                )
-            }
-        }
-    }
-}
-
-@Composable
 private fun CameraModeControls(
     mode: CameraMode,
     cameraReady: Boolean,
@@ -803,15 +580,6 @@ private fun CameraModeControls(
             )
         }
 
-        CameraMode.NIR_UVC -> {
-            SectionTitle("NIR / UVC", "UVC IR INPUT")
-            Text(
-                text = "Select UVC / EXTERNAL with an IR or thermal camera to view it in false color. Built-in RGB cameras have IR-cut filters and are not treated as IR detectors.",
-                style = MaterialTheme.typography.labelSmall,
-                color = ReProbeColors.TextSecondary,
-            )
-        }
-
         CameraMode.PWM_VIEWER -> {
             SectionTitle("PWM / LED VIEWER", "FRAME-RATE LIMITED")
             PwmWaveform(
@@ -838,8 +606,6 @@ private fun createFrameAnalyzer(
     onOcrText: (String) -> Unit,
     onBarcodes: (List<String>) -> Unit,
     onLuminance: (LuminanceStats) -> Unit,
-    onIrFrame: (IrFrameSnapshot) -> Unit,
-    irExternalInput: Boolean,
     onPwmSample: (Double) -> Unit,
 ): ImageAnalysis.Analyzer {
     val ocrThrottle = FrameThrottle(300L)
@@ -879,50 +645,27 @@ private fun createFrameAnalyzer(
                 }
             }
 
-            CameraMode.NIR_UVC, CameraMode.PWM_VIEWER -> {
-                if (mode == CameraMode.NIR_UVC && !irExternalInput) {
+            CameraMode.PWM_VIEWER -> {
+                val now = SystemClock.elapsedRealtime()
+                if (!luminanceThrottle.shouldProcess(now)) {
                     image.close()
                 } else {
-                    val now = SystemClock.elapsedRealtime()
-                    if (!luminanceThrottle.shouldProcess(now)) {
-                        image.close()
-                    } else {
-                        val plane = image.planes.firstOrNull()
-                        if (plane != null) {
-                            val (nextY, size) = readPlaneBuffer(plane, yBuffer)
-                            yBuffer = nextY
-                            if (mode == CameraMode.NIR_UVC) {
-                                val detection = IrDetector.detectYPlane(
-                                    data = yBuffer,
-                                    width = image.width,
-                                    height = image.height,
-                                    rowStride = plane.rowStride,
-                                    pixelStride = plane.pixelStride,
-                                    dataSize = size,
-                                )
-                                onIrFrame(
-                                    IrFrameSnapshot(
-                                        detection = detection,
-                                        imageWidth = image.width,
-                                        imageHeight = image.height,
-                                        rotationDegrees = image.imageInfo.rotationDegrees,
-                                    ),
-                                )
-                            } else {
-                                val stats = LuminanceAnalyzer.analyzeYPlane(
-                                    data = yBuffer,
-                                    width = image.width,
-                                    height = image.height,
-                                    rowStride = plane.rowStride,
-                                    pixelStride = plane.pixelStride,
-                                    dataSize = size,
-                                )
-                                onLuminance(stats)
-                                onPwmSample(stats.average)
-                            }
-                        }
-                        image.close()
+                    val plane = image.planes.firstOrNull()
+                    if (plane != null) {
+                        val (nextY, size) = readPlaneBuffer(plane, yBuffer)
+                        yBuffer = nextY
+                        val stats = LuminanceAnalyzer.analyzeYPlane(
+                            data = yBuffer,
+                            width = image.width,
+                            height = image.height,
+                            rowStride = plane.rowStride,
+                            pixelStride = plane.pixelStride,
+                            dataSize = size,
+                        )
+                        onLuminance(stats)
+                        onPwmSample(stats.average)
                     }
+                    image.close()
                 }
             }
 
