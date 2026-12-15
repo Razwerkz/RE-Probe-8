@@ -51,11 +51,14 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
@@ -115,6 +118,7 @@ fun CameraScreen(modifier: Modifier = Modifier) {
     var status by remember { mutableStateOf<String?>(null) }
     var cameraReady by remember { mutableStateOf(false) }
     var externalAvailable by remember { mutableStateOf(false) }
+    var flashAvailable by remember { mutableStateOf(false) }
     var cameraRef by remember { mutableStateOf<Camera?>(null) }
     var analysisRef by remember { mutableStateOf<ImageAnalysis?>(null) }
     var providerRef by remember { mutableStateOf<ProcessCameraProvider?>(null) }
@@ -127,13 +131,24 @@ fun CameraScreen(modifier: Modifier = Modifier) {
     var ocrText by remember { mutableStateOf("") }
     var barcodeValues by remember { mutableStateOf<List<String>>(emptyList()) }
     var luminance by remember { mutableStateOf(LuminanceStats(0.0, 0.0)) }
+    var irFrame by remember { mutableStateOf<IrFrameSnapshot?>(null) }
     val pwmTrace = remember { PwmTrace(capacity = 120) }
     var pwmPoints by remember { mutableStateOf<List<Float>>(emptyList()) }
+
+    fun clearReadings() {
+        ocrText = ""
+        barcodeValues = emptyList()
+        luminance = LuminanceStats(0.0, 0.0)
+        irFrame = null
+        pwmTrace.clear()
+        pwmPoints = emptyList()
+    }
 
     DisposableEffect(Unit) {
         onDispose {
             safely { analysisRef?.clearAnalyzer() }
             safely { providerRef?.unbindAll() }
+            safely { analysisExecutor.shutdownNow() }
             safely { textRecognizer.close() }
             safely { barcodeScanner.close() }
         }
@@ -141,13 +156,18 @@ fun CameraScreen(modifier: Modifier = Modifier) {
 
     LaunchedEffect(permissionGranted, mode, lens, lifecycleOwner, fullscreen, previewView) {
         cameraReady = false
+        flashAvailable = false
         status = null
         cameraRef = null
-        if (!permissionGranted) return@LaunchedEffect
+        if (!permissionGranted) {
+            torchOn = false
+            return@LaunchedEffect
+        }
         val provider = try {
             awaitCameraProvider(context)
         } catch (error: Exception) {
             status = "CAMERA PROVIDER FAILED // ${error.message ?: error::class.simpleName}"
+            torchOn = false
             return@LaunchedEffect
         }
         providerRef = provider
@@ -158,6 +178,7 @@ fun CameraScreen(modifier: Modifier = Modifier) {
             safely { analysisRef?.clearAnalyzer() }
             analysisRef = null
             safely { provider.unbindAll() }
+            torchOn = false
             status = "UVC / EXTERNAL camera is not exposed by Android on this device."
             return@LaunchedEffect
         }
@@ -189,6 +210,7 @@ fun CameraScreen(modifier: Modifier = Modifier) {
                     onOcrText = { text -> mainExecutor.execute { ocrText = text } },
                     onBarcodes = { values -> mainExecutor.execute { barcodeValues = values } },
                     onLuminance = { stats -> mainExecutor.execute { luminance = stats } },
+                    onIrFrame = { frame -> mainExecutor.execute { irFrame = frame } },
                     onPwmSample = { sample ->
                         mainExecutor.execute {
                             pwmTrace.add(sample)
@@ -200,6 +222,9 @@ fun CameraScreen(modifier: Modifier = Modifier) {
             analysisRef = analysis
             val camera = provider.bindToLifecycle(lifecycleOwner, selector, preview, analysis)
             cameraRef = camera
+            val hasFlash = runCatching { camera.cameraInfo.hasFlashUnit() }.getOrDefault(false)
+            flashAvailable = hasFlash
+            torchOn = CameraTuning.torchStateAfterBind(torchOn, hasFlash)
             cameraReady = true
             val range = camera.cameraInfo.exposureState.exposureCompensationRange
             exposureMin = range.lower
@@ -208,6 +233,8 @@ fun CameraScreen(modifier: Modifier = Modifier) {
             safely { analysisRef?.clearAnalyzer() }
             analysisRef = null
             cameraRef = null
+            flashAvailable = false
+            torchOn = false
             status = "CAMERA BIND FAILED // ${error.message ?: error::class.simpleName}"
         }
     }
@@ -218,10 +245,10 @@ fun CameraScreen(modifier: Modifier = Modifier) {
         }
     }
 
-    LaunchedEffect(cameraReady, mode, torchOn, lowLightBoost, exposureMin, exposureMax) {
+    LaunchedEffect(cameraReady, mode, torchOn, lowLightBoost, exposureMin, exposureMax, flashAvailable) {
         val camera = cameraRef ?: return@LaunchedEffect
         if (!cameraReady) return@LaunchedEffect
-        val desiredTorch = CameraTuning.shouldEnableTorch(mode, torchOn)
+        val desiredTorch = CameraTuning.shouldEnableTorch(mode, torchOn, flashAvailable)
         safely { camera.cameraControl.enableTorch(desiredTorch) }
         val exposure = CameraTuning.exposureIndexForBoost(
             range = if (exposureMax > exposureMin || exposureMax != 0) exposureMin..exposureMax else null,
@@ -238,6 +265,14 @@ fun CameraScreen(modifier: Modifier = Modifier) {
                 factory = { previewView },
                 modifier = Modifier.fillMaxSize(),
             )
+            if (mode == CameraMode.NIR_UVC && cameraReady) {
+                IrPreviewOverlay(
+                    frame = irFrame,
+                    mirrored = lens == CameraLens.FRONT,
+                    externalAvailable = externalAvailable,
+                    topInset = 48.dp,
+                )
+            }
             Row(
                 modifier = Modifier
                     .align(Alignment.TopCenter)
@@ -301,6 +336,7 @@ fun CameraScreen(modifier: Modifier = Modifier) {
                     CameraModeControls(
                         mode = mode,
                         cameraReady = cameraReady,
+                        flashAvailable = flashAvailable,
                         zoom = zoom,
                         onZoomChange = { zoom = it },
                         torchOn = torchOn,
@@ -313,7 +349,6 @@ fun CameraScreen(modifier: Modifier = Modifier) {
                         barcodeValues = barcodeValues,
                         luminance = luminance,
                         pwmPoints = pwmPoints,
-                        externalAvailable = externalAvailable,
                     )
                 }
             }
@@ -381,13 +416,11 @@ fun CameraScreen(modifier: Modifier = Modifier) {
                     selected = candidate == mode,
                     onClick = {
                         mode = candidate
-                        if (candidate != CameraMode.PCB_LOUPE && candidate != CameraMode.LOW_LIGHT) {
-                            torchOn = false
-                        }
-                        if (candidate != CameraMode.LOW_LIGHT) {
-                            lowLightBoost = false
-                        }
+                        val next = CameraTuning.stateAfterModeSwitch(candidate, torchOn, lowLightBoost)
+                        torchOn = next.torchOn
+                        lowLightBoost = next.lowLightBoost
                         status = null
+                        clearReadings()
                     },
                 )
             }
@@ -401,6 +434,7 @@ fun CameraScreen(modifier: Modifier = Modifier) {
                     onClick = {
                         lens = candidate
                         status = null
+                        clearReadings()
                     },
                 )
             }
@@ -424,6 +458,14 @@ fun CameraScreen(modifier: Modifier = Modifier) {
                 factory = { previewView },
                 modifier = Modifier.fillMaxSize(),
             )
+            if (mode == CameraMode.NIR_UVC && cameraReady) {
+                IrPreviewOverlay(
+                    frame = irFrame,
+                    mirrored = lens == CameraLens.FRONT,
+                    externalAvailable = externalAvailable,
+                    topInset = 8.dp,
+                )
+            }
             Surface(
                 modifier = Modifier
                     .align(Alignment.TopEnd)
@@ -467,6 +509,7 @@ fun CameraScreen(modifier: Modifier = Modifier) {
         CameraModeControls(
             mode = mode,
             cameraReady = cameraReady,
+            flashAvailable = flashAvailable,
             zoom = zoom,
             onZoomChange = { zoom = it },
             torchOn = torchOn,
@@ -479,12 +522,11 @@ fun CameraScreen(modifier: Modifier = Modifier) {
             barcodeValues = barcodeValues,
             luminance = luminance,
             pwmPoints = pwmPoints,
-            externalAvailable = externalAvailable,
         )
 
         Spacer(Modifier.height(14.dp))
         Text(
-            text = "Camera analysis is passive and read-only. Torch and low-light exposure boost are independent controls available in PCB LOUPE / NV LOW LIGHT and reset when toggled off or leaving the mode.",
+            text = "Camera analysis is passive and read-only. Torch and low-light exposure boost are independent controls available in PCB LOUPE / NV LOW LIGHT; torch requires an available flash unit. Mode or lens changes clear live readings.",
             style = MaterialTheme.typography.labelSmall,
             color = ReProbeColors.TextSecondary,
         )
@@ -493,9 +535,137 @@ fun CameraScreen(modifier: Modifier = Modifier) {
 
 
 @Composable
+private fun TorchButton(
+    cameraReady: Boolean,
+    flashAvailable: Boolean,
+    torchOn: Boolean,
+    onToggleTorch: () -> Unit,
+) {
+    val label = when {
+        !cameraReady -> "TORCH OFF"
+        !flashAvailable -> "TORCH UNAVAILABLE"
+        torchOn -> "TORCH ON"
+        else -> "TORCH OFF"
+    }
+    TextButton(onClick = onToggleTorch, enabled = cameraReady && flashAvailable) {
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelSmall,
+            color = when {
+                !cameraReady || !flashAvailable -> ReProbeColors.TextSecondary
+                torchOn -> ReProbeColors.Warning
+                else -> ReProbeColors.Crimson
+            },
+        )
+    }
+}
+
+@Composable
+internal fun IrPreviewOverlay(
+    frame: IrFrameSnapshot?,
+    mirrored: Boolean,
+    externalAvailable: Boolean,
+    topInset: Dp,
+    modifier: Modifier = Modifier,
+) {
+    Box(modifier = modifier.fillMaxSize()) {
+        Canvas(modifier = Modifier.fillMaxSize()) {
+            val snapshot = frame ?: return@Canvas
+            if (size.width <= 0f || size.height <= 0f) return@Canvas
+            val minHalf = 18.dp.toPx()
+            for (hotspot in snapshot.detection.hotspots) {
+                val mapped = mapIrHotspotToView(
+                    hotspot = hotspot,
+                    imageWidth = snapshot.imageWidth,
+                    imageHeight = snapshot.imageHeight,
+                    rotationDegrees = snapshot.rotationDegrees,
+                    mirrored = mirrored,
+                    viewWidth = size.width,
+                    viewHeight = size.height,
+                )
+                val cx = mapped.centerX
+                val cy = mapped.centerY
+                if (cx < -minHalf || cx > size.width + minHalf || cy < -minHalf || cy > size.height + minHalf) {
+                    continue
+                }
+                val halfW = maxOf(mapped.width / 2f, minHalf)
+                val halfH = maxOf(mapped.height / 2f, minHalf)
+                val left = (cx - halfW).coerceAtLeast(0f)
+                val top = (cy - halfH).coerceAtLeast(0f)
+                val right = (cx + halfW).coerceAtMost(size.width)
+                val bottom = (cy + halfH).coerceAtMost(size.height)
+                val rectSize = Size((right - left).coerceAtLeast(0f), (bottom - top).coerceAtLeast(0f))
+                if (rectSize.width <= 0f || rectSize.height <= 0f) continue
+                drawRect(
+                    color = ReProbeColors.Warning.copy(alpha = 0.16f),
+                    topLeft = Offset(left, top),
+                    size = rectSize,
+                )
+                drawRect(
+                    color = ReProbeColors.Warning,
+                    topLeft = Offset(left, top),
+                    size = rectSize,
+                    style = Stroke(width = 2.dp.toPx()),
+                )
+                val cross = 12.dp.toPx()
+                drawLine(
+                    color = ReProbeColors.Warning,
+                    start = Offset(cx - cross, cy),
+                    end = Offset(cx + cross, cy),
+                    strokeWidth = 2.dp.toPx(),
+                )
+                drawLine(
+                    color = ReProbeColors.Warning,
+                    start = Offset(cx, cy - cross),
+                    end = Offset(cx, cy + cross),
+                    strokeWidth = 2.dp.toPx(),
+                )
+            }
+        }
+        val detection = frame?.detection
+        val hotspotCount = detection?.hotspots?.size
+        Surface(
+            modifier = Modifier
+                .align(Alignment.TopStart)
+                .padding(top = topInset, start = 8.dp, end = 8.dp),
+            shape = RoundedCornerShape(6.dp),
+            color = Color.Black.copy(alpha = 0.68f),
+            border = BorderStroke(1.dp, ReProbeColors.Border),
+        ) {
+            Column(modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp)) {
+                Text(
+                    text = when (hotspotCount) {
+                        null -> "IR HOTSPOTS: SCANNING…"
+                        0 -> "IR HOTSPOTS: NONE"
+                        else -> "IR HOTSPOTS: $hotspotCount"
+                    },
+                    style = MaterialTheme.typography.labelSmall,
+                    color = if (hotspotCount != null && hotspotCount > 0) ReProbeColors.Warning else ReProbeColors.TextSecondary,
+                )
+                Text(
+                    text = if (detection != null) {
+                        String.format(Locale.US, "LUM %.1f · PEAK %.1f", detection.average, detection.peak)
+                    } else {
+                        "LUM — · PEAK —"
+                    },
+                    style = MaterialTheme.typography.labelSmall,
+                    color = ReProbeColors.TextSecondary,
+                )
+                Text(
+                    text = "UVC: ${if (externalAvailable) "AVAILABLE" else "NOT EXPOSED"}",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = if (externalAvailable) ReProbeColors.Online else ReProbeColors.TextSecondary,
+                )
+            }
+        }
+    }
+}
+
+@Composable
 private fun CameraModeControls(
     mode: CameraMode,
     cameraReady: Boolean,
+    flashAvailable: Boolean,
     zoom: Float,
     onZoomChange: (Float) -> Unit,
     torchOn: Boolean,
@@ -508,7 +678,6 @@ private fun CameraModeControls(
     barcodeValues: List<String>,
     luminance: LuminanceStats,
     pwmPoints: List<Float>,
-    externalAvailable: Boolean,
 ) {
     when (mode) {
         CameraMode.PCB_LOUPE -> {
@@ -518,13 +687,12 @@ private fun CameraModeControls(
                 onValueChange = onZoomChange,
                 valueRange = 0f..1f,
             )
-            TextButton(onClick = onToggleTorch, enabled = cameraReady) {
-                Text(
-                    text = if (torchOn) "TORCH ON" else "TORCH OFF",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = if (torchOn) ReProbeColors.Warning else ReProbeColors.Crimson,
-                )
-            }
+            TorchButton(
+                cameraReady = cameraReady,
+                flashAvailable = flashAvailable,
+                torchOn = torchOn,
+                onToggleTorch = onToggleTorch,
+            )
         }
 
         CameraMode.OCR_BARCODE -> {
@@ -550,30 +718,21 @@ private fun CameraModeControls(
                 )
             }
             Spacer(Modifier.height(6.dp))
-            TextButton(
-                onClick = onToggleTorch,
-                enabled = cameraReady,
-            ) {
-                Text(
-                    text = if (torchOn) "TORCH ON" else "TORCH OFF",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = if (torchOn) ReProbeColors.Warning else ReProbeColors.Crimson,
-                )
-            }
+            TorchButton(
+                cameraReady = cameraReady,
+                flashAvailable = flashAvailable,
+                torchOn = torchOn,
+                onToggleTorch = onToggleTorch,
+            )
         }
 
         CameraMode.NIR_UVC -> {
-            SectionTitle("NIR / UVC", "LIVE LUMINANCE")
-            ResultPanel(
-                lines = listOf(
-                    String.format(Locale.US, "LUMINANCE AVG: %.1f / 255", luminance.average),
-                    String.format(Locale.US, "LUMINANCE PEAK: %.1f / 255", luminance.peak),
-                    "UVC EXTERNAL CAMERA: ${if (externalAvailable) "AVAILABLE" else "NOT EXPOSED"}",
-                    "Thermal feed uses the UVC / EXTERNAL lens when Android exposes it.",
-                ),
+            SectionTitle("NIR / UVC", "IR HOTSPOT OVERLAY")
+            Text(
+                text = "IR/NIR hotspots and UVC availability are drawn directly over the preview.",
+                style = MaterialTheme.typography.labelSmall,
+                color = ReProbeColors.TextSecondary,
             )
-            Spacer(Modifier.height(6.dp))
-            LuminanceBar(stats = luminance)
         }
 
         CameraMode.PWM_VIEWER -> {
@@ -602,6 +761,7 @@ private fun createFrameAnalyzer(
     onOcrText: (String) -> Unit,
     onBarcodes: (List<String>) -> Unit,
     onLuminance: (LuminanceStats) -> Unit,
+    onIrFrame: (IrFrameSnapshot) -> Unit,
     onPwmSample: (Double) -> Unit,
 ): ImageAnalysis.Analyzer {
     val ocrThrottle = FrameThrottle(300L)
@@ -653,16 +813,35 @@ private fun createFrameAnalyzer(
                         val size = buffer.remaining()
                         if (yBuffer.size < size) yBuffer = ByteArray(size)
                         if (size > 0) buffer.get(yBuffer, 0, size)
-                        val stats = LuminanceAnalyzer.analyzeYPlane(
-                            data = yBuffer,
-                            width = image.width,
-                            height = image.height,
-                            rowStride = plane.rowStride,
-                            pixelStride = plane.pixelStride,
-                            dataSize = size,
-                        )
-                        onLuminance(stats)
-                        if (mode == CameraMode.PWM_VIEWER) onPwmSample(stats.average)
+                        if (mode == CameraMode.NIR_UVC) {
+                            val detection = IrDetector.detectYPlane(
+                                data = yBuffer,
+                                width = image.width,
+                                height = image.height,
+                                rowStride = plane.rowStride,
+                                pixelStride = plane.pixelStride,
+                                dataSize = size,
+                            )
+                            onIrFrame(
+                                IrFrameSnapshot(
+                                    detection = detection,
+                                    imageWidth = image.width,
+                                    imageHeight = image.height,
+                                    rotationDegrees = image.imageInfo.rotationDegrees,
+                                ),
+                            )
+                        } else {
+                            val stats = LuminanceAnalyzer.analyzeYPlane(
+                                data = yBuffer,
+                                width = image.width,
+                                height = image.height,
+                                rowStride = plane.rowStride,
+                                pixelStride = plane.pixelStride,
+                                dataSize = size,
+                            )
+                            onLuminance(stats)
+                            onPwmSample(stats.average)
+                        }
                     }
                     image.close()
                 }
@@ -744,24 +923,6 @@ private fun ResultPanel(lines: List<String>) {
                 Spacer(Modifier.height(3.dp))
             }
         }
-    }
-}
-
-@Composable
-private fun LuminanceBar(stats: LuminanceStats) {
-    val fraction = (stats.average / 255.0).coerceIn(0.0, 1.0).toFloat()
-    Box(
-        modifier = Modifier
-            .fillMaxWidth()
-            .height(8.dp)
-            .background(ReProbeColors.Border, RoundedCornerShape(4.dp)),
-    ) {
-        Box(
-            modifier = Modifier
-                .fillMaxWidth(fraction)
-                .height(8.dp)
-                .background(ReProbeColors.Crimson, RoundedCornerShape(4.dp)),
-        )
     }
 }
 

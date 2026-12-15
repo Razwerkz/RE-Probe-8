@@ -84,6 +84,18 @@ class CameraModelsTest {
     }
 
     @Test
+    fun `pwm trace clears its history`() {
+        val trace = PwmTrace(capacity = 4)
+        trace.add(10.0)
+        trace.add(20.0)
+        trace.clear()
+        assertTrue(trace.samples().isEmpty())
+        assertTrue(trace.normalizedPoints().isEmpty())
+        trace.add(40.0)
+        assertEquals(listOf(40.0), trace.samples())
+    }
+
+    @Test
     fun `frame throttle enforces minimum interval`() {
         val gate = FrameThrottle(minIntervalMs = 100L)
         assertTrue(gate.shouldProcess(1_000L))
@@ -119,6 +131,40 @@ class CameraModelsTest {
         assertFalse(CameraTuning.shouldEnableTorch(CameraMode.OCR_BARCODE, torchRequested = true))
         assertFalse(CameraTuning.shouldEnableTorch(CameraMode.NIR_UVC, torchRequested = true))
         assertFalse(CameraTuning.shouldEnableTorch(CameraMode.PWM_VIEWER, torchRequested = true))
+    }
+
+    @Test
+    fun `torch requires an available flash unit and resets after bind or lens change`() {
+        assertFalse(CameraTuning.shouldEnableTorch(CameraMode.LOW_LIGHT, true, hasFlashUnit = false))
+        assertFalse(CameraTuning.shouldEnableTorch(CameraMode.PCB_LOUPE, true, hasFlashUnit = false))
+        assertTrue(CameraTuning.shouldEnableTorch(CameraMode.LOW_LIGHT, true, hasFlashUnit = true))
+        assertTrue(CameraTuning.torchStateAfterBind(torchOn = true, hasFlashUnit = true))
+        assertFalse(CameraTuning.torchStateAfterBind(torchOn = true, hasFlashUnit = false))
+        assertFalse(CameraTuning.torchStateAfterBind(torchOn = false, hasFlashUnit = true))
+    }
+
+    @Test
+    fun `mode switch clears torch outside loupe and low light and always clears boost outside low light`() {
+        assertEquals(
+            CameraModeSwitchState(torchOn = true, lowLightBoost = false),
+            CameraTuning.stateAfterModeSwitch(CameraMode.PCB_LOUPE, torchOn = true, lowLightBoost = true),
+        )
+        assertEquals(
+            CameraModeSwitchState(torchOn = true, lowLightBoost = true),
+            CameraTuning.stateAfterModeSwitch(CameraMode.LOW_LIGHT, torchOn = true, lowLightBoost = true),
+        )
+        assertEquals(
+            CameraModeSwitchState(torchOn = false, lowLightBoost = false),
+            CameraTuning.stateAfterModeSwitch(CameraMode.OCR_BARCODE, torchOn = true, lowLightBoost = true),
+        )
+        assertEquals(
+            CameraModeSwitchState(torchOn = false, lowLightBoost = false),
+            CameraTuning.stateAfterModeSwitch(CameraMode.NIR_UVC, torchOn = true, lowLightBoost = true),
+        )
+        assertEquals(
+            CameraModeSwitchState(torchOn = false, lowLightBoost = false),
+            CameraTuning.stateAfterModeSwitch(CameraMode.PWM_VIEWER, torchOn = true, lowLightBoost = true),
+        )
     }
 
     @Test

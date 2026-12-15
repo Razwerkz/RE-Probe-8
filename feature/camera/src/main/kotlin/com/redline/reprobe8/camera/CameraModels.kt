@@ -74,6 +74,10 @@ class PwmTrace(private val capacity: Int = 120) {
     fun normalizedPoints(): List<Float> = samples.map { sample ->
         (sample / 255.0).coerceIn(0.0, 1.0).toFloat()
     }
+
+    fun clear() {
+        samples.clear()
+    }
 }
 
 class FrameThrottle(private val minIntervalMs: Long) {
@@ -88,10 +92,31 @@ class FrameThrottle(private val minIntervalMs: Long) {
     }
 }
 
+data class CameraModeSwitchState(
+    val torchOn: Boolean,
+    val lowLightBoost: Boolean,
+)
+
 object CameraTuning {
     fun exposureIndexForBoost(range: IntRange?, boost: Boolean): Int? =
         if (range == null || !boost) null else range.last.coerceAtLeast(0)
 
-    fun shouldEnableTorch(mode: CameraMode, torchRequested: Boolean): Boolean =
-        torchRequested && (mode == CameraMode.PCB_LOUPE || mode == CameraMode.LOW_LIGHT)
+    fun shouldEnableTorch(
+        mode: CameraMode,
+        torchRequested: Boolean,
+        hasFlashUnit: Boolean = true,
+    ): Boolean = torchRequested && hasFlashUnit &&
+        (mode == CameraMode.PCB_LOUPE || mode == CameraMode.LOW_LIGHT)
+
+    fun torchStateAfterBind(torchOn: Boolean, hasFlashUnit: Boolean): Boolean =
+        torchOn && hasFlashUnit
+
+    fun stateAfterModeSwitch(
+        newMode: CameraMode,
+        torchOn: Boolean,
+        lowLightBoost: Boolean,
+    ): CameraModeSwitchState = CameraModeSwitchState(
+        torchOn = torchOn && (newMode == CameraMode.PCB_LOUPE || newMode == CameraMode.LOW_LIGHT),
+        lowLightBoost = lowLightBoost && newMode == CameraMode.LOW_LIGHT,
+    )
 }
