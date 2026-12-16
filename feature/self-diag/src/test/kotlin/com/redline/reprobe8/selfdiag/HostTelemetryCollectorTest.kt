@@ -129,8 +129,10 @@ class HostTelemetryCollectorTest {
         assertEquals(DeclaredPermissions.ALL.size, telemetry.permissions.size)
         assertTrue(telemetry.permissions.none { it.granted })
         assertEquals(1234L, telemetry.collectedAtEpochMs)
+        assertEquals(listOf("battery", "memory", "thermal", "permissions"), telemetry.degradedSources)
 
         val report = buildSelfDiagReport(telemetry)
+        assertTrue(report.notes.any { it.contains("Degraded telemetry sources") })
         assertEquals("SELF_DIAG", report.mode)
         assertEquals("UNKNOWN", report.metrics["power.thermal_status"])
     }
@@ -153,5 +155,6 @@ class HostTelemetryCollectorTest {
         assertEquals("LIGHT", telemetry.thermalStatus)
         assertEquals(listOf(PermissionAudit(DeclaredPermissions.CAMERA, true)), telemetry.permissions)
         assertEquals(99L, telemetry.collectedAtEpochMs)
+        assertEquals(listOf("memory"), telemetry.degradedSources)
     }
 }

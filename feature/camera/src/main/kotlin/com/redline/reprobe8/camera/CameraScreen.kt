@@ -74,7 +74,11 @@ import com.google.mlkit.vision.common.InputImage
 import com.google.mlkit.vision.text.TextRecognizer
 import com.google.mlkit.vision.text.TextRecognition
 import com.google.mlkit.vision.text.latin.TextRecognizerOptions
+import com.redline.reprobe8.plugin.DeclaredPermissions
 import com.redline.reprobe8.plugin.theme.ReProbeColors
+import com.redline.reprobe8.plugin.ui.ProbeChoiceChip
+import com.redline.reprobe8.plugin.ui.ProbeSectionTitle
+import com.redline.reprobe8.plugin.ui.ProbeStatusPill
 import java.util.concurrent.Executor
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicInteger
@@ -110,7 +114,7 @@ fun CameraScreen(modifier: Modifier = Modifier) {
 
     var permissionGranted by remember {
         mutableStateOf(
-            ContextCompat.checkSelfPermission(context, PERMISSION_CAMERA) == PackageManager.PERMISSION_GRANTED,
+            ContextCompat.checkSelfPermission(context, DeclaredPermissions.CAMERA) == PackageManager.PERMISSION_GRANTED,
         )
     }
     val permissionLauncher = rememberLauncherForActivityResult(
@@ -119,7 +123,7 @@ fun CameraScreen(modifier: Modifier = Modifier) {
         permissionGranted = granted
     }
 
-    var mode by rememberSaveable { mutableStateOf(CameraMode.PCB_LOUPE) }
+    var mode by rememberSaveable { mutableStateOf(CameraMode.VIEWFINDER) }
     var lens by rememberSaveable { mutableStateOf(CameraLens.BACK) }
     var status by remember { mutableStateOf<String?>(null) }
     var cameraReady by remember { mutableStateOf(false) }
@@ -142,7 +146,7 @@ fun CameraScreen(modifier: Modifier = Modifier) {
     val wifiMonitor = remember(context) { WifiConnectionMonitor(context) }
     var locationGranted by remember {
         mutableStateOf(
-            ContextCompat.checkSelfPermission(context, PERMISSION_ACCESS_FINE_LOCATION) ==
+            ContextCompat.checkSelfPermission(context, DeclaredPermissions.ACCESS_FINE_LOCATION) ==
                 PackageManager.PERMISSION_GRANTED,
         )
     }
@@ -410,7 +414,7 @@ fun CameraScreen(modifier: Modifier = Modifier) {
                         wifiStatus = connectedWifi,
                         wifiMessage = wifiMessage,
                         locationGranted = locationGranted,
-                        onGrantLocation = { locationLauncher.launch(PERMISSION_ACCESS_FINE_LOCATION) },
+                        onGrantLocation = { locationLauncher.launch(DeclaredPermissions.ACCESS_FINE_LOCATION) },
                         onClearPins = { clearArPinsNonce++ },
                     )
                 }
@@ -435,21 +439,32 @@ fun CameraScreen(modifier: Modifier = Modifier) {
                 )
                 Spacer(Modifier.height(3.dp))
                 Text(
-                    text = "CameraX workbench",
+                    text = "Camera workbench",
                     style = MaterialTheme.typography.titleMedium,
                     color = ReProbeColors.TextPrimary,
                 )
             }
-            StatusPill(
-                text = if (permissionGranted) "CAMERA GRANTED" else "CAMERA NEEDED",
-                color = if (permissionGranted) ReProbeColors.Online else ReProbeColors.Warning,
-            )
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                ProbeStatusPill(
+                    text = if (permissionGranted) "CAMERA GRANTED" else "CAMERA NEEDED",
+                    color = if (permissionGranted) ReProbeColors.Online else ReProbeColors.Warning,
+                )
+                if (mode == CameraMode.WIFI_AR) {
+                    ProbeStatusPill(
+                        text = if (locationGranted) "LOCATION GRANTED" else "LOCATION NEEDED",
+                        color = if (locationGranted) ReProbeColors.Online else ReProbeColors.Warning,
+                    )
+                }
+            }
         }
 
         Spacer(Modifier.height(10.dp))
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            StatusPill("ON-DEVICE ML KIT", ReProbeColors.Crimson)
-            StatusPill("NO CAPTURE WRITES", ReProbeColors.TextSecondary)
+            ProbeStatusPill("ON-DEVICE ML KIT", ReProbeColors.Crimson)
+            ProbeStatusPill("NO CAPTURE WRITES", ReProbeColors.TextSecondary)
         }
         Spacer(Modifier.height(8.dp))
         Text(
@@ -460,7 +475,7 @@ fun CameraScreen(modifier: Modifier = Modifier) {
 
         if (!permissionGranted) {
             Spacer(Modifier.height(14.dp))
-            Button(onClick = { permissionLauncher.launch(PERMISSION_CAMERA) }) {
+            Button(onClick = { permissionLauncher.launch(DeclaredPermissions.CAMERA) }) {
                 Text("GRANT CAMERA ACCESS", style = MaterialTheme.typography.labelMedium, color = Color.White)
             }
             return@Column
@@ -474,7 +489,7 @@ fun CameraScreen(modifier: Modifier = Modifier) {
             horizontalArrangement = Arrangement.spacedBy(6.dp),
         ) {
             CameraMode.entries.forEach { candidate ->
-                ChoiceChip(
+                ProbeChoiceChip(
                     text = candidate.label,
                     selected = candidate == mode,
                     onClick = {
@@ -493,7 +508,7 @@ fun CameraScreen(modifier: Modifier = Modifier) {
             Spacer(Modifier.height(8.dp))
             Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 CameraLens.entries.forEach { candidate ->
-                    ChoiceChip(
+                    ProbeChoiceChip(
                         text = candidate.label,
                         selected = candidate == lens,
                         onClick = {
@@ -588,7 +603,7 @@ fun CameraScreen(modifier: Modifier = Modifier) {
             wifiStatus = connectedWifi,
             wifiMessage = wifiMessage,
             locationGranted = locationGranted,
-            onGrantLocation = { locationLauncher.launch(PERMISSION_ACCESS_FINE_LOCATION) },
+            onGrantLocation = { locationLauncher.launch(DeclaredPermissions.ACCESS_FINE_LOCATION) },
             onClearPins = { clearArPinsNonce++ },
         )
 
@@ -701,8 +716,8 @@ private fun CameraModeControls(
     onClearPins: () -> Unit,
 ) {
     when (mode) {
-        CameraMode.PCB_LOUPE -> {
-            SectionTitle("VIEWFINDER", "ZOOM ${(zoom * 100).toInt()}%")
+        CameraMode.VIEWFINDER -> {
+            ProbeSectionTitle("VIEWFINDER", "ZOOM ${(zoom * 100).toInt()}%")
             Slider(
                 value = zoom,
                 onValueChange = onZoomChange,
@@ -725,7 +740,7 @@ private fun CameraModeControls(
         }
 
         CameraMode.OCR_BARCODE -> {
-            SectionTitle("OCR / BARCODE", "ON-DEVICE")
+            ProbeSectionTitle("OCR / BARCODE", "ON-DEVICE")
             ResultPanel(
                 lines = listOf(
                     "TEXT: ${ocrText.ifBlank { "No text recognized yet." }}",
@@ -735,7 +750,7 @@ private fun CameraModeControls(
         }
 
         CameraMode.LOW_LIGHT -> {
-            SectionTitle("NV LOW LIGHT BOOST", "EXPOSURE $exposureMin..$exposureMax")
+            ProbeSectionTitle("NV LOW LIGHT BOOST", "EXPOSURE $exposureMin..$exposureMax")
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -770,7 +785,7 @@ private fun CameraModeControls(
         }
 
         CameraMode.WIFI_AR -> {
-            SectionTitle("WIFI AR AUTO PINS", wifiStatus?.ssid ?: "CONNECTED WI-FI")
+            ProbeSectionTitle("WIFI AR AUTO PINS", wifiStatus?.ssid ?: "CONNECTED WI-FI")
             Text(
                 text = "Stand in the area you want to measure and point the crosshair at it. The HERE readout shows the connected Wi-Fi signal at your current position. A snapshot pin is added automatically every 10 seconds; if the aim point is within 2 feet of an existing pin, that pin updates instead. Walk to another area and repeat.",
                 style = MaterialTheme.typography.labelSmall,
@@ -870,41 +885,6 @@ private suspend fun awaitCameraProvider(context: Context): ProcessCameraProvider
     }
 
 @Composable
-private fun ChoiceChip(text: String, selected: Boolean, onClick: () -> Unit) {
-    Surface(
-        shape = RoundedCornerShape(5.dp),
-        color = if (selected) ReProbeColors.Crimson else ReProbeColors.Charcoal,
-        border = BorderStroke(1.dp, if (selected) ReProbeColors.Crimson else ReProbeColors.Border),
-        modifier = Modifier.clickable(onClick = onClick),
-    ) {
-        Text(
-            text = text,
-            style = MaterialTheme.typography.labelSmall,
-            color = if (selected) Color.White else ReProbeColors.TextSecondary,
-            modifier = Modifier.padding(horizontal = 9.dp, vertical = 6.dp),
-        )
-    }
-}
-
-@Composable
-private fun SectionTitle(title: String, detail: String) {
-    Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-        Text(
-            text = title,
-            style = MaterialTheme.typography.labelSmall,
-            color = ReProbeColors.Crimson,
-        )
-        Spacer(Modifier.weight(1f))
-        Text(
-            text = detail,
-            style = MaterialTheme.typography.labelSmall,
-            color = ReProbeColors.TextSecondary,
-        )
-    }
-    Spacer(Modifier.height(7.dp))
-}
-
-@Composable
 private fun ResultPanel(lines: List<String>) {
     Surface(
         modifier = Modifier.fillMaxWidth(),
@@ -925,23 +905,6 @@ private fun ResultPanel(lines: List<String>) {
                 Spacer(Modifier.height(3.dp))
             }
         }
-    }
-}
-
-@Composable
-private fun StatusPill(text: String, color: Color) {
-    Surface(
-        shape = RoundedCornerShape(4.dp),
-        color = color.copy(alpha = 0.10f),
-        border = BorderStroke(1.dp, color.copy(alpha = 0.55f)),
-    ) {
-        Text(
-            text = text,
-            style = MaterialTheme.typography.labelSmall,
-            color = color,
-            fontSize = 9.sp,
-            modifier = Modifier.padding(horizontal = 7.dp, vertical = 4.dp),
-        )
     }
 }
 

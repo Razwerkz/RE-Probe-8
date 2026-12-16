@@ -43,11 +43,11 @@ import com.redline.reprobe8.nano.NanoLlmClient
 import com.redline.reprobe8.nano.NanoModelManager
 import com.redline.reprobe8.network.NetworkPlugin
 import com.redline.reprobe8.plugin.ProbeMode
-import com.redline.reprobe8.plugin.SafetyMode
 import com.redline.reprobe8.re.RePlugin
 import com.redline.reprobe8.selfdiag.HostTelemetryCollector
 import com.redline.reprobe8.selfdiag.SelfDiagPlugin
 import com.redline.reprobe8.selfdiag.buildSelfDiagReport
+import com.redline.reprobe8.safetyModeFor
 import com.redline.reprobe8.tether.TetherServer
 import com.redline.reprobe8.ui.HomeGridScreen
 import com.redline.reprobe8.ui.ModeDetailScreen
@@ -156,9 +156,7 @@ fun ReProbeApp(isUnfolded: Boolean) {
         TetherServer(
             port = 8090,
             snapshotProvider = {
-                runCatching {
-                    buildSelfDiagReport(HostTelemetryCollector(context).collect()).toCompactPromptJson()
-                }.getOrElse { """{"error":"snapshot unavailable"}""" }
+                buildSelfDiagReport(HostTelemetryCollector(context).collect()).toCompactPromptJson()
             },
         )
     }
@@ -178,7 +176,7 @@ fun ReProbeApp(isUnfolded: Boolean) {
         null -> HomeGridScreen(
             plugins = plugins,
             serverStatus = serverStatus,
-            safetyMode = SafetyMode.PASSIVE_ONLY,
+            safetyMode = safetyModeFor(plugins),
             llmBaseUrl = llmBaseUrl,
             llmProviderInfo = inferenceClient.providerInfo,
             isUnfolded = isUnfolded,

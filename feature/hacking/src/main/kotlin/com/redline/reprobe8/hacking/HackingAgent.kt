@@ -7,13 +7,11 @@ import com.redline.reprobe8.llm.ChatMessage
 import com.redline.reprobe8.llm.ChatRequest
 import com.redline.reprobe8.llm.ChatStreamEvent
 import com.redline.reprobe8.llm.ContextTrimmer
-import com.redline.reprobe8.llm.LOCAL_TOOL_MODEL_ID
 import com.redline.reprobe8.llm.LlmClientApi
 import com.redline.reprobe8.llm.LlmToolCall
 import com.redline.reprobe8.llm.toolRunBlockedReason
 import kotlinx.coroutines.CancellationException
 
-const val HACKING_AGENT_MODEL_ID = LOCAL_TOOL_MODEL_ID
 private const val MAX_AGENT_ROUNDS = 3
 private const val AGENT_MAX_TOKENS = 1024
 private const val LARGE_CONTEXT_TOOL_RESULT_CHARS = 6_000
@@ -261,6 +259,9 @@ class HackingAgent(
         } catch (error: Exception) {
             "Tool failed: ${error.message ?: error::class.simpleName}"
         }
+        if (tool.spec.id != FINDING_RECORD_TOOL_ID) {
+            toolbox.ledger.recordEvidence(tool.spec.id, args, result)
+        }
         val preview = result.lineSequence().firstOrNull()?.take(220) ?: "ok"
         onLog("RESULT ${tool.spec.id} // $preview")
         return result
@@ -271,6 +272,7 @@ class HackingAgent(
         append("Approved engagement scope targets: ")
         append(session.scope.targets.joinToString(", "))
         append(". Use the provided tools for facts instead of guessing. ")
+        append("Use finding.record after collecting tool evidence to persist any evidence-backed finding. ")
         append("Only target hosts, addresses or devices within the approved scope. ")
         append("net.tcp_probe and ble.gatt are active tools and require explicit operator approval per call. ")
         append("Keep reasoning short and finish with a concise technical summary of observed results. ")

@@ -20,11 +20,9 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.TextAutoSize
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.MaterialTheme
@@ -42,7 +40,6 @@ import androidx.compose.ui.unit.sp
 import com.redline.reprobe8.llm.LlmProviderInfo
 import com.redline.reprobe8.llm.isGeminiNano
 import com.redline.reprobe8.llm.ServerStatus
-import com.redline.reprobe8.plugin.PluginStatus
 import com.redline.reprobe8.plugin.ProbeMode
 import com.redline.reprobe8.plugin.ProbePlugin
 import com.redline.reprobe8.plugin.SafetyMode
@@ -74,7 +71,7 @@ fun HomeGridScreen(
             llmBaseUrl = llmBaseUrl,
             llmProviderInfo = llmProviderInfo,
             isUnfolded = isUnfolded,
-            activeCount = plugins.count { it.status == PluginStatus.ACTIVE },
+            activeCount = plugins.size,
             onOpenSettings = onOpenSettings,
         )
 
@@ -178,6 +175,7 @@ private fun TelemetryTopStrip(
             if (isUnfolded) {
                 TelemetryHeader(
                     serverStatus = serverStatus,
+                    safetyMode = safetyMode,
                     llmBaseUrl = llmBaseUrl,
                     llmProviderInfo = llmProviderInfo,
                     activeCount = activeCount,
@@ -206,6 +204,7 @@ private fun SafetyBadge(safetyMode: SafetyMode) {
 @Composable
 private fun TelemetryHeader(
     serverStatus: ServerStatus,
+    safetyMode: SafetyMode,
     llmBaseUrl: String,
     llmProviderInfo: LlmProviderInfo,
     activeCount: Int,
@@ -247,7 +246,7 @@ private fun TelemetryHeader(
         )
         TelemetryReadout(
             label = "SAFETY",
-            value = "PASSIVE ONLY",
+            value = safetyModeLabel(safetyMode),
             modifier = Modifier.weight(1f),
         )
     }
@@ -284,7 +283,6 @@ private fun ModeCard(
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    val isActive = plugin.status == PluginStatus.ACTIVE
     Card(
         onClick = onClick,
         modifier = modifier,
@@ -295,7 +293,7 @@ private fun ModeCard(
         ),
         border = BorderStroke(
             width = 1.dp,
-            color = if (isActive) ReProbeColors.Crimson.copy(alpha = 0.55f) else ReProbeColors.Border,
+            color = ReProbeColors.Crimson.copy(alpha = 0.55f),
         ),
     ) {
         Column(
@@ -312,7 +310,7 @@ private fun ModeCard(
             Text(
                 text = plugin.mode.label,
                 style = MaterialTheme.typography.titleMedium,
-                color = if (isActive) ReProbeColors.TextPrimary else ReProbeColors.TextSecondary,
+                color = ReProbeColors.TextPrimary,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
                 autoSize = TextAutoSize.StepBased(
@@ -331,9 +329,9 @@ private fun ModeCard(
             )
             Spacer(Modifier.weight(1f))
             Text(
-                text = if (isActive) "OPEN MODULE →" else "PLANNED SCOPE →",
+                text = "OPEN MODULE →",
                 style = MaterialTheme.typography.labelSmall,
-                color = if (isActive) ReProbeColors.Crimson else ReProbeColors.TextSecondary,
+                color = ReProbeColors.Crimson,
             )
         }
     }
@@ -392,53 +390,6 @@ fun ModeDetailScreen(
         }
         Box(modifier = Modifier.fillMaxSize()) {
             plugin.Content(onSendToInference)
-        }
-    }
-}
-
-@Composable
-fun StubModeContent(mode: ProbeMode, plannedScope: String) {
-    Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .verticalScroll(rememberScrollState())
-            .padding(20.dp),
-    ) {
-        Text(
-            text = "STUB MODULE // MILESTONE QUEUE",
-            style = MaterialTheme.typography.labelSmall,
-            color = ReProbeColors.Crimson,
-        )
-        Spacer(Modifier.height(8.dp))
-        Text(
-            text = mode.label,
-            style = MaterialTheme.typography.headlineMedium,
-            color = ReProbeColors.TextPrimary,
-        )
-        Spacer(Modifier.height(14.dp))
-        Text(
-            text = "PLANNED SCOPE",
-            style = MaterialTheme.typography.labelSmall,
-            color = ReProbeColors.TextSecondary,
-        )
-        Spacer(Modifier.height(6.dp))
-        Text(
-            text = plannedScope,
-            style = MaterialTheme.typography.bodyLarge,
-            color = ReProbeColors.TextPrimary,
-        )
-        Spacer(Modifier.height(20.dp))
-        Surface(
-            shape = RoundedCornerShape(8.dp),
-            color = ReProbeColors.Steel,
-            border = BorderStroke(1.dp, ReProbeColors.Border),
-        ) {
-            Text(
-                text = "This mode is registered as STUB in the 8-mode shell. It stays passive and read-only until its milestone lands.",
-                style = MaterialTheme.typography.bodyMedium,
-                color = ReProbeColors.TextSecondary,
-                modifier = Modifier.padding(14.dp),
-            )
         }
     }
 }

@@ -49,15 +49,18 @@ fun SelfDiagScreen(
     val context = LocalContext.current.applicationContext
     val collector = remember(context) { HostTelemetryCollector(context) }
     var refreshToken by remember { mutableIntStateOf(0) }
-    val telemetry by produceState<HostTelemetry?>(
-        initialValue = null,
+    val load by produceState<SelfDiagLoad>(
+        initialValue = SelfDiagLoad(),
         collector,
         refreshToken,
     ) {
-        value = runCatching {
-            withContext(Dispatchers.IO) { collector.collect() }
-        }.getOrElse { degradedHostTelemetry() }
+        value = try {
+            SelfDiagLoad(telemetry = withContext(Dispatchers.IO) { collector.collect() })
+        } catch (error: Throwable) {
+            SelfDiagLoad(error = error.message ?: error::class.simpleName ?: "Telemetry collection failed")
+        }
     }
+    val telemetry = load.telemetry
     val report = remember(telemetry) { telemetry?.let(::buildSelfDiagReport) }
 
     Column(
@@ -96,6 +99,29 @@ fun SelfDiagScreen(
         Spacer(Modifier.height(10.dp))
 
         val snapshot = telemetry
+        if (load.error != null) {
+            Surface(
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(8.dp),
+                color = ReProbeColors.Steel,
+                border = BorderStroke(1.dp, ReProbeColors.Danger.copy(alpha = 0.6f)),
+            ) {
+                Column(modifier = Modifier.padding(12.dp)) {
+                    Text(
+                        text = "SELF-DIAGNOSTICS UNAVAILABLE",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = ReProbeColors.Danger,
+                    )
+                    Spacer(Modifier.height(4.dp))
+                    Text(
+                        text = load.error ?: "Unknown telemetry error",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = ReProbeColors.TextSecondary,
+                    )
+                }
+            }
+            return@Column
+        }
         if (snapshot == null) {
             Text(
                 text = "COLLECTING HOST TELEMETRY…",
@@ -103,6 +129,28 @@ fun SelfDiagScreen(
                 color = ReProbeColors.Warning,
             )
             return@Column
+        }
+        if (snapshot.degradedSources.isNotEmpty()) {
+            Surface(
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(8.dp),
+                color = ReProbeColors.Steel,
+                border = BorderStroke(1.dp, ReProbeColors.Warning.copy(alpha = 0.6f)),
+            ) {
+                Column(modifier = Modifier.padding(10.dp)) {
+                    Text(
+                        text = "DEGRADED TELEMETRY",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = ReProbeColors.Warning,
+                    )
+                    Text(
+                        text = "Unavailable sources: ${snapshot.degradedSources.joinToString(", ")}",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = ReProbeColors.TextSecondary,
+                    )
+                }
+            }
+            Spacer(Modifier.height(10.dp))
         }
 
         Row(
@@ -134,11 +182,12 @@ fun SelfDiagScreen(
                 title = "MEMORY",
                 modifier = Modifier.weight(1f),
             ) {
+                val memoryDegraded = "memory" in snapshot.degradedSources
                 val totalMb = snapshot.totalRamBytes / BYTES_PER_MB
                 val availableMb = snapshot.availableRamBytes / BYTES_PER_MB
-                MetricLine(label = "AVAILABLE", value = "$availableMb MB")
-                MetricLine(label = "TOTAL", value = "$totalMb MB")
-                val fraction = if (snapshot.totalRamBytes > 0L) {
+                MetricLine(label = "AVAILABLE", value = if (memoryDegraded) "n/a" else "$availableMb MB")
+                MetricLine(label = "TOTAL", value = if (memoryDegraded) "n/a" else "$totalMb MB")
+                val fraction = if (!memoryDegraded && snapshot.totalRamBytes > 0L) {
                     (snapshot.availableRamBytes.toFloat() / snapshot.totalRamBytes.toFloat()).coerceIn(0f, 1f)
                 } else {
                     0f
@@ -190,15 +239,24 @@ fun SelfDiagScreen(
                     fontSize = 8.sp,
                 )
             }
+            val permissionsDegraded = "permissions" in snapshot.degradedSources
             val granted = snapshot.permissions.count { it.granted }
             TelemetryCard(
                 title = "PERMISSIONS",
                 modifier = Modifier.weight(1f),
             ) {
                 Text(
-                    text = "$granted / ${snapshot.permissions.size} GRANTED",
+                    text = if (permissionsDegraded) {
+                        "UNAVAILABLE"
+                    } else {
+                        "$granted / ${snapshot.permissions.size} GRANTED"
+                    },
                     style = MaterialTheme.typography.labelLarge,
-                    color = if (granted == snapshot.permissions.size) ReProbeColors.Online else ReProbeColors.Warning,
+                    color = if (!permissionsDegraded && granted == snapshot.permissions.size) {
+                        ReProbeColors.Online
+                    } else {
+                        ReProbeColors.Warning
+                    },
                 )
                 Spacer(Modifier.height(4.dp))
                 Text(
@@ -217,8 +275,17 @@ fun SelfDiagScreen(
             color = ReProbeColors.TextSecondary,
         )
         Spacer(Modifier.height(6.dp))
-        snapshot.permissions.forEach { audit ->
-            PermissionRow(audit = audit)
+        val permissionsDegraded = "permissions" in snapshot.degradedSources
+        if (permissionsDegraded) {
+            Text(
+                text = "Permission audit unavailable; see degraded telemetry warning above.",
+                style = MaterialTheme.typography.bodySmall,
+                color = ReProbeColors.Warning,
+            )
+        } else {
+            snapshot.permissions.forEach { audit ->
+                PermissionRow(audit = audit)
+            }
         }
 
         report?.let { probeReport ->
@@ -270,6 +337,11 @@ fun SelfDiagScreen(
 }
 
 private const val BYTES_PER_MB = 1024L * 1024L
+
+private data class SelfDiagLoad(
+    val telemetry: HostTelemetry? = null,
+    val error: String? = null,
+)
 
 @Composable
 private fun TelemetryCard(

@@ -43,6 +43,9 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.redline.reprobe8.plugin.theme.ReProbeColors
+import com.redline.reprobe8.plugin.ui.ProbeChoiceChip
+import com.redline.reprobe8.plugin.ui.ProbeSectionTitle
+import com.redline.reprobe8.plugin.ui.ProbeStatusPill
 import com.redline.reprobe8.rea.McpResult
 import com.redline.reprobe8.rea.McpTool
 import com.redline.reprobe8.rea.ReaMcpClient
@@ -199,17 +202,17 @@ fun ReScreen(modifier: Modifier = Modifier) {
                     color = ReProbeColors.TextPrimary,
                 )
             }
-            StatusPill("LOCAL / READ-ONLY", ReProbeColors.Online)
+            ProbeStatusPill("LOCAL / READ-ONLY", ReProbeColors.Online)
         }
 
         Spacer(Modifier.height(10.dp))
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            StatusPill("SAF FILE PICKER", ReProbeColors.Crimson)
-            StatusPill("OPTIONAL REA MCP", ReProbeColors.TextSecondary)
+            ProbeStatusPill("SAF FILE PICKER", ReProbeColors.Crimson)
+            ProbeStatusPill("OPTIONAL REA MCP", ReProbeColors.TextSecondary)
         }
         Spacer(Modifier.height(8.dp))
         Text(
-            text = "Files are read into memory up to 2 MiB and never modified or uploaded. REA runs phone-local over loopback (or through an optional paired-PC bridge).",
+            text = "Files are read into memory up to 2 MiB and never modified or uploaded. The REA bridge is optional and must be reachable over loopback (for example a local bridge or a PC bridge tunneled with adb reverse).",
             style = MaterialTheme.typography.bodySmall,
             color = ReProbeColors.TextSecondary,
         )
@@ -264,7 +267,7 @@ fun ReScreen(modifier: Modifier = Modifier) {
             Spacer(Modifier.height(8.dp))
             Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 listOf("HEX", "STRUCT", "STRINGS").forEach { candidate ->
-                    ChoiceChip(
+                    ProbeChoiceChip(
                         text = candidate,
                         selected = tab == candidate,
                         onClick = { tab = candidate },
@@ -350,7 +353,7 @@ fun ReScreen(modifier: Modifier = Modifier) {
         }
 
         Spacer(Modifier.height(18.dp))
-        SectionTitle("REA MCP BRIDGE", if (reaBusy) "BUSY" else "STREAMABLE HTTP")
+        ProbeSectionTitle("REA MCP BRIDGE", if (reaBusy) "BUSY" else "STREAMABLE HTTP")
         OutlinedTextField(
             value = reaEndpoint,
             onValueChange = {
@@ -393,7 +396,7 @@ fun ReScreen(modifier: Modifier = Modifier) {
         }
         Spacer(Modifier.height(6.dp))
         Text(
-            text = "Phone-local: start the Local LLM tile, then connect at http://127.0.0.1:8080/mcp/rea. Loopback only.",
+            text = "Requires an external REA MCP bridge reachable over loopback, for example http://127.0.0.1:8080/mcp/rea (local) or a PC-hosted bridge forwarded with adb reverse. Non-loopback URLs are rejected.",
             style = MaterialTheme.typography.labelSmall,
             color = ReProbeColors.TextSecondary,
         )
@@ -464,58 +467,6 @@ private fun labelMono() = MaterialTheme.typography.labelSmall.copy(
     fontFamily = FontFamily.Monospace,
     lineHeight = 16.sp,
 )
-
-@Composable
-private fun SectionTitle(title: String, detail: String) {
-    Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-        Text(
-            text = title,
-            style = MaterialTheme.typography.labelSmall,
-            color = ReProbeColors.Crimson,
-        )
-        Spacer(Modifier.weight(1f))
-        Text(
-            text = detail,
-            style = MaterialTheme.typography.labelSmall,
-            color = ReProbeColors.TextSecondary,
-        )
-    }
-    Spacer(Modifier.height(7.dp))
-}
-
-@Composable
-private fun ChoiceChip(text: String, selected: Boolean, onClick: () -> Unit) {
-    Surface(
-        shape = RoundedCornerShape(5.dp),
-        color = if (selected) ReProbeColors.Crimson else ReProbeColors.Charcoal,
-        border = BorderStroke(1.dp, if (selected) ReProbeColors.Crimson else ReProbeColors.Border),
-        modifier = Modifier.clickable(onClick = onClick),
-    ) {
-        Text(
-            text = text,
-            style = MaterialTheme.typography.labelSmall,
-            color = if (selected) Color.White else ReProbeColors.TextSecondary,
-            modifier = Modifier.padding(horizontal = 9.dp, vertical = 6.dp),
-        )
-    }
-}
-
-@Composable
-private fun StatusPill(text: String, color: Color) {
-    Surface(
-        shape = RoundedCornerShape(4.dp),
-        color = color.copy(alpha = 0.10f),
-        border = BorderStroke(1.dp, color.copy(alpha = 0.55f)),
-    ) {
-        Text(
-            text = text,
-            style = MaterialTheme.typography.labelSmall,
-            color = color,
-            fontSize = 9.sp,
-            modifier = Modifier.padding(horizontal = 7.dp, vertical = 4.dp),
-        )
-    }
-}
 
 private fun displayName(context: Context, uri: Uri): String {
     val queried = runCatching {

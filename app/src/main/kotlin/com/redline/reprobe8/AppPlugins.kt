@@ -10,24 +10,11 @@ import com.redline.reprobe8.llm.LOCAL_LLM_PROVIDER_INFO
 import com.redline.reprobe8.llm.LlmProviderMode
 import com.redline.reprobe8.llm.ProviderSelection
 import com.redline.reprobe8.llm.ServerStatus
-import com.redline.reprobe8.plugin.DeclaredPermissions
 import com.redline.reprobe8.plugin.PluginStatus
 import com.redline.reprobe8.plugin.ProbeMode
 import com.redline.reprobe8.plugin.ProbePlugin
 import com.redline.reprobe8.plugin.SafetyMode
 import java.net.URI
-
-const val PERMISSION_INTERNET = DeclaredPermissions.INTERNET
-const val PERMISSION_USE_LOOPBACK_INTERFACE = DeclaredPermissions.USE_LOOPBACK_INTERFACE
-const val PERMISSION_ACCESS_LOCAL_NETWORK = DeclaredPermissions.ACCESS_LOCAL_NETWORK
-const val PERMISSION_BLUETOOTH_SCAN = DeclaredPermissions.BLUETOOTH_SCAN
-const val PERMISSION_BLUETOOTH_CONNECT = DeclaredPermissions.BLUETOOTH_CONNECT
-const val PERMISSION_ACCESS_FINE_LOCATION = DeclaredPermissions.ACCESS_FINE_LOCATION
-const val PERMISSION_CAMERA = DeclaredPermissions.CAMERA
-const val PERMISSION_ACCESS_HID = DeclaredPermissions.ACCESS_HID
-
-/** All permissions declared in the manifest, including future-mode permissions. */
-val DECLARED_APP_PERMISSIONS: List<String> = DeclaredPermissions.ALL
 
 fun llmStatusBanner(status: ServerStatus): String =
     llmStatusBanner(status, LOCAL_LLM_PROVIDER_INFO)
@@ -42,7 +29,7 @@ fun llmStatusBanner(status: ServerStatus, providerInfo: LlmProviderInfo): String
                 "Gemini Nano is unavailable — check Settings"
         }
     } else {
-        "Server is off — enable the Local LLM tile"
+        "Unable to reach inference server."
     }
 }
 
@@ -64,6 +51,13 @@ fun safetyModeLabel(mode: SafetyMode): String = when (mode) {
     SafetyMode.PASSIVE_ONLY -> "PASSIVE ONLY"
     SafetyMode.ARMED_APPROVAL_REQUIRED -> "ARMED · APPROVAL REQUIRED"
 }
+
+fun safetyModeFor(plugins: List<ProbePlugin>): SafetyMode =
+    if (plugins.any { it.mode == ProbeMode.HACKING && it.status == PluginStatus.ACTIVE }) {
+        SafetyMode.ARMED_APPROVAL_REQUIRED
+    } else {
+        SafetyMode.PASSIVE_ONLY
+    }
 
 fun normalizeLlmBaseUrl(raw: String): String {
     val trimmed = raw.trim().trimEnd('/')

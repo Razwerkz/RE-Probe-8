@@ -21,7 +21,7 @@ class ProbePluginContractTest {
 
     @Test
     fun `plugin status and safety mode expose expected values`() {
-        assertEquals(listOf("ACTIVE", "STUB"), PluginStatus.entries.map { it.name })
+        assertEquals(listOf("ACTIVE"), PluginStatus.entries.map { it.name })
         assertEquals(
             listOf("PASSIVE_ONLY", "ARMED_APPROVAL_REQUIRED"),
             SafetyMode.entries.map { it.name },

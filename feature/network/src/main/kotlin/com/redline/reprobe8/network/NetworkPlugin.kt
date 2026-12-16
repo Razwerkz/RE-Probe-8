@@ -2,6 +2,7 @@ package com.redline.reprobe8.network
 
 import androidx.compose.runtime.Composable
 import com.redline.reprobe8.plugin.PluginStatus
+import com.redline.reprobe8.plugin.DeclaredPermissions
 import com.redline.reprobe8.plugin.ProbeMode
 import com.redline.reprobe8.plugin.ProbePlugin
 
@@ -12,7 +13,7 @@ class NetworkPlugin : ProbePlugin {
         "Local network probes: TCP connect, HTTP/TLS inspection, mDNS and SSDP discovery."
     override val requiredPermissions: List<String> = listOf(
         "android.permission.INTERNET",
-        PERMISSION_ACCESS_LOCAL_NETWORK,
+        DeclaredPermissions.ACCESS_LOCAL_NETWORK,
     )
 
     @Composable

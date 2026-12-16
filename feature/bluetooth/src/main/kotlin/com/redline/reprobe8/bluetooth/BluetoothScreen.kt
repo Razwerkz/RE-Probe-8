@@ -26,8 +26,9 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -41,13 +42,17 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
+import com.redline.reprobe8.plugin.DeclaredPermissions
 import com.redline.reprobe8.plugin.theme.ReProbeColors
+import com.redline.reprobe8.plugin.ui.ProbeLinesDialog
+import com.redline.reprobe8.plugin.ui.ProbeStatusPill
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 private val BLE_PERMISSIONS = listOf(
-    PERMISSION_BLUETOOTH_SCAN,
-    PERMISSION_BLUETOOTH_CONNECT,
-    PERMISSION_ACCESS_FINE_LOCATION,
+    DeclaredPermissions.BLUETOOTH_SCAN,
+    DeclaredPermissions.BLUETOOTH_CONNECT,
+    DeclaredPermissions.ACCESS_FINE_LOCATION,
 )
 
 @Composable
@@ -86,11 +91,18 @@ fun BluetoothScreen(modifier: Modifier = Modifier) {
         }
     }
 
-    var throttleRevision by remember { mutableIntStateOf(0) }
+    var nowMs by remember { mutableLongStateOf(SystemClock.elapsedRealtime()) }
     var isScanning by remember { mutableStateOf(false) }
     var isExploring by remember { mutableStateOf(false) }
     var scanOutcome by remember { mutableStateOf<BleScanOutcome?>(null) }
     var gattOutcome by remember { mutableStateOf<BleGattOutcome?>(null) }
+
+    LaunchedEffect(Unit) {
+        while (true) {
+            nowMs = SystemClock.elapsedRealtime()
+            delay(500L)
+        }
+    }
 
     Column(
         modifier = modifier
@@ -113,7 +125,7 @@ fun BluetoothScreen(modifier: Modifier = Modifier) {
                     color = ReProbeColors.TextPrimary,
                 )
             }
-            StatusPill(
+            ProbeStatusPill(
                 text = if (permissionGranted) "PERMISSIONS GRANTED" else "PERMISSIONS NEEDED",
                 color = if (permissionGranted) ReProbeColors.Online else ReProbeColors.Warning,
             )
@@ -121,8 +133,8 @@ fun BluetoothScreen(modifier: Modifier = Modifier) {
 
         Spacer(Modifier.height(10.dp))
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            StatusPill("4 SCANS / 30s THROTTLE", ReProbeColors.Crimson)
-            StatusPill("READ-ONLY GATT", ReProbeColors.Online)
+            ProbeStatusPill("4 SCANS / 30s THROTTLE", ReProbeColors.Crimson)
+            ProbeStatusPill("READ-ONLY GATT", ReProbeColors.Online)
         }
         Spacer(Modifier.height(8.dp))
         Text(
@@ -164,7 +176,7 @@ fun BluetoothScreen(modifier: Modifier = Modifier) {
                                 }
                                 scanOutcome = outcome
                                 isScanning = false
-                                throttleRevision += 1
+                                nowMs = SystemClock.elapsedRealtime()
                             }
                         }
                     }
@@ -177,7 +189,7 @@ fun BluetoothScreen(modifier: Modifier = Modifier) {
                 )
             }
             Spacer(Modifier.width(10.dp))
-            val remaining = BleScanGuard.remainingStarts(SystemClock.elapsedRealtime())
+            val remaining = BleScanGuard.remainingStarts(nowMs)
             Text(
                 text = "STARTS LEFT IN WINDOW: $remaining",
                 style = MaterialTheme.typography.labelSmall,
@@ -294,7 +306,15 @@ fun BluetoothScreen(modifier: Modifier = Modifier) {
     }
 
     gattOutcome?.let { outcome ->
-        GattResultDialog(outcome = outcome, onDismiss = { gattOutcome = null })
+        val title = when (outcome) {
+            is BleGattOutcome.Success -> outcome.title
+            is BleGattOutcome.Failure -> "GATT EXPLORER FAILED"
+        }
+        val lines = when (outcome) {
+            is BleGattOutcome.Success -> outcome.lines
+            is BleGattOutcome.Failure -> listOf(outcome.message)
+        }
+        ProbeLinesDialog(title = title, lines = lines, onDismiss = { gattOutcome = null })
     }
 }
 
@@ -327,7 +347,7 @@ private fun BleDeviceCard(
                     )
                 }
                 Spacer(Modifier.width(8.dp))
-                StatusPill("RSSI ${device.rssi} dBm", ReProbeColors.TextSecondary)
+                ProbeStatusPill("RSSI ${device.rssi} dBm", ReProbeColors.TextSecondary)
             }
             Spacer(Modifier.height(4.dp))
             Text(
@@ -346,62 +366,5 @@ private fun BleDeviceCard(
                 )
             }
         }
-    }
-}
-
-@Composable
-private fun GattResultDialog(outcome: BleGattOutcome, onDismiss: () -> Unit) {
-    val title = when (outcome) {
-        is BleGattOutcome.Success -> outcome.title
-        is BleGattOutcome.Failure -> "GATT EXPLORER FAILED"
-    }
-    val lines = when (outcome) {
-        is BleGattOutcome.Success -> outcome.lines
-        is BleGattOutcome.Failure -> listOf(outcome.message)
-    }
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text(text = title, style = MaterialTheme.typography.labelLarge) },
-        text = {
-            Column(
-                modifier = Modifier
-                    .heightIn(max = 460.dp)
-                    .verticalScroll(rememberScrollState()),
-            ) {
-                lines.forEach { line ->
-                    Text(
-                        text = line,
-                        style = MaterialTheme.typography.labelSmall.copy(
-                            fontFamily = FontFamily.Monospace,
-                            lineHeight = 16.sp,
-                        ),
-                        color = ReProbeColors.TextSecondary,
-                    )
-                    Spacer(Modifier.height(3.dp))
-                }
-            }
-        },
-        confirmButton = {
-            TextButton(onClick = onDismiss) {
-                Text("CLOSE", style = MaterialTheme.typography.labelSmall)
-            }
-        },
-    )
-}
-
-@Composable
-private fun StatusPill(text: String, color: Color) {
-    Surface(
-        shape = RoundedCornerShape(4.dp),
-        color = color.copy(alpha = 0.10f),
-        border = BorderStroke(1.dp, color.copy(alpha = 0.55f)),
-    ) {
-        Text(
-            text = text,
-            style = MaterialTheme.typography.labelSmall,
-            color = color,
-            fontSize = 9.sp,
-            modifier = Modifier.padding(horizontal = 7.dp, vertical = 4.dp),
-        )
     }
 }

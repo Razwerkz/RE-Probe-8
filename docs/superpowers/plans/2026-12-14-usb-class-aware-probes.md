@@ -1,5 +1,7 @@
 # USB Class-Aware Probes (Milestone 3) Implementation Plan
 
+> **Historical implementation plan:** current copy clarifies that raw endpoint transfers can send OUT payloads and CDC performs DTR/RTS control-line setup.
+
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task.
 
 **Goal:** Extend the read-only USB Host Descriptor Engine with explicit, permission-gated Serial/CDC monitoring, HID input monitoring, read-only Mass Storage inquiry/capacity probes, and a manual human-approved raw endpoint workbench.

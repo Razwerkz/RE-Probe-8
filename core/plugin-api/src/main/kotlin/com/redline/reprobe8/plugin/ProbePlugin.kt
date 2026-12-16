@@ -18,13 +18,12 @@ enum class ProbeMode(val label: String) {
     INFERENCE("Inference"),
 }
 
-enum class PluginStatus { ACTIVE, STUB }
+enum class PluginStatus { ACTIVE }
 
 enum class SafetyMode { PASSIVE_ONLY, ARMED_APPROVAL_REQUIRED }
 
 /**
  * Contract implemented by every mode module registered in the 8-mode shell.
- * Stub modes implement this with [PluginStatus.STUB] and planned-scope text.
  */
 interface ProbePlugin {
     val mode: ProbeMode

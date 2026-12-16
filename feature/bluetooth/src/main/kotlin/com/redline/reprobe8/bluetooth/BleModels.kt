@@ -1,9 +1,5 @@
 package com.redline.reprobe8.bluetooth
 
-const val PERMISSION_BLUETOOTH_SCAN = "android.permission.BLUETOOTH_SCAN"
-const val PERMISSION_BLUETOOTH_CONNECT = "android.permission.BLUETOOTH_CONNECT"
-const val PERMISSION_ACCESS_FINE_LOCATION = "android.permission.ACCESS_FINE_LOCATION"
-
 class BleScanThrottle(
     private val maxStarts: Int = 4,
     private val windowMs: Long = 30_000L,

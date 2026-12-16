@@ -1,5 +1,7 @@
 # RE, Hacking Agentic Tools & REA Bridge (Milestone 6) Implementation Plan
 
+> **Historical implementation plan:** Hacking now supports Gemini Nano/Auto provider routing and evidence-backed findings; REA requires a loopback MCP bridge (local or a PC bridge tunneled with adb reverse).
+
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development or superpowers:executing-plans.
 
 **Goal:** Complete the 8-mode roadmap: RE mode ACTIVE with hex/struct/string teardown + REA MCP HTTP bridge, and Hacking mode wired to real local probe tools driven by Qwen3.5-4B tool calling with human approval.

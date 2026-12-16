@@ -138,7 +138,7 @@ class HackingAgentTest {
         assertEquals(0, approvalCalls)
         assertEquals(2, client.requests.size)
         val first = client.requests[0]
-        assertEquals(HACKING_AGENT_MODEL_ID, first.model)
+        assertEquals(LOCAL_LLM_PROVIDER_INFO.activeModelId, first.model)
         assertEquals(listOf("selfdiag.snapshot"), first.tools.map { it.function.name })
         assertTrue(first.messages.first().role == ChatMessage.ROLE_SYSTEM)
         assertTrue(first.messages.first().content.contains("127.0.0.1"))
@@ -151,6 +151,8 @@ class HackingAgentTest {
         assertTrue(second.messages.any { message -> message.toolCalls.isNotEmpty() })
         assertTrue(logs.any { it.contains("ROUND 1") })
         assertTrue(logs.any { it.contains("RESULT selfdiag.snapshot // snapshot-ok") })
+        assertEquals(1, toolbox.ledger.evidenceSnapshot().size)
+        assertTrue(toolbox.ledger.evidenceSnapshot().single().summary.contains("snapshot-ok"))
     }
 
     @Test
@@ -443,7 +445,7 @@ class HackingAgentTest {
         val sent = client.requests.single().messages
         assertTrue(
             ContextTrimmer.estimateTokens(sent) <=
-                ContextTrimmer.safeContextBudgetFor(HACKING_AGENT_MODEL_ID),
+                ContextTrimmer.safeContextBudgetFor(LOCAL_LLM_PROVIDER_INFO.activeModelId),
         )
         assertTrue(sent.first().content.contains("authorized security workbench agent"))
     }

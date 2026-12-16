@@ -52,6 +52,8 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
 import com.redline.reprobe8.plugin.theme.ReProbeColors
+import com.redline.reprobe8.plugin.ui.ProbeLinesDialog
+import com.redline.reprobe8.plugin.ui.ProbeStatusPill
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -175,12 +177,12 @@ fun UsbScreen(modifier: Modifier = Modifier) {
 
         Spacer(Modifier.height(10.dp))
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            StatusPill(
+            ProbeStatusPill(
                 text = if (current?.hostSupported == true) "USB HOST SUPPORTED" else "USB HOST UNAVAILABLE",
                 color = if (current?.hostSupported == true) ReProbeColors.Online else ReProbeColors.Warning,
             )
-            StatusPill(
-                text = "MANUAL / READ-ONLY PROBES",
+            ProbeStatusPill(
+                text = "MANUAL PROBES · EXPLICIT TRANSFERS",
                 color = ReProbeColors.Crimson,
             )
             Spacer(Modifier.weight(1f))
@@ -248,7 +250,7 @@ fun UsbScreen(modifier: Modifier = Modifier) {
         if (current != null) {
             Spacer(Modifier.height(8.dp))
             Text(
-                text = "Class probes are manual and permission-gated. CDC/HID are input-only; Mass Storage sends INQUIRY + READ CAPACITY only. No media blocks are read or written.",
+                text = "Class probes are manual and permission-gated. CDC sets DTR/RTS and reads input; HID reads one input report; Mass Storage sends INQUIRY + READ CAPACITY only. No media blocks are read or written. Raw endpoint transfers are separate, explicitly confirmed, and can send OUT payloads.",
                 style = MaterialTheme.typography.labelSmall,
                 color = ReProbeColors.TextSecondary,
             )
@@ -256,7 +258,15 @@ fun UsbScreen(modifier: Modifier = Modifier) {
     }
 
     probeResult?.let { result ->
-        ProbeResultDialog(result = result, onDismiss = { probeResult = null })
+        val title = when (result) {
+            is UsbProbeEngine.ProbeResult.Success -> result.title
+            is UsbProbeEngine.ProbeResult.Failure -> "USB PROBE FAILED"
+        }
+        val lines = when (result) {
+            is UsbProbeEngine.ProbeResult.Success -> result.lines
+            is UsbProbeEngine.ProbeResult.Failure -> listOf(result.message)
+        }
+        ProbeLinesDialog(title = title, lines = lines, onDismiss = { probeResult = null })
     }
 
     rawDialogDevice?.let { device ->
@@ -274,23 +284,6 @@ fun UsbScreen(modifier: Modifier = Modifier) {
                     )
                 }
             },
-        )
-    }
-}
-
-@Composable
-private fun StatusPill(text: String, color: Color) {
-    Surface(
-        shape = RoundedCornerShape(4.dp),
-        color = color.copy(alpha = 0.10f),
-        border = BorderStroke(1.dp, color.copy(alpha = 0.55f)),
-    ) {
-        Text(
-            text = text,
-            style = MaterialTheme.typography.labelSmall,
-            color = color,
-            fontSize = 9.sp,
-            modifier = Modifier.padding(horizontal = 7.dp, vertical = 4.dp),
         )
     }
 }
@@ -370,7 +363,7 @@ private fun UsbDeviceCard(
                     )
                 }
                 Spacer(Modifier.width(8.dp))
-                StatusPill(
+                ProbeStatusPill(
                     text = if (device.permissionsGranted) "ACCESS GRANTED" else "ACCESS DENIED",
                     color = if (device.permissionsGranted) ReProbeColors.Online else ReProbeColors.Warning,
                 )
@@ -490,55 +483,6 @@ private fun UsbDeviceCard(
         }
     }
 }
-
-@Composable
-private fun ProbeResultDialog(
-    result: UsbProbeEngine.ProbeResult,
-    onDismiss: () -> Unit,
-) {
-    val title = when (result) {
-        is UsbProbeEngine.ProbeResult.Success -> result.title
-        is UsbProbeEngine.ProbeResult.Failure -> "USB PROBE FAILED"
-    }
-    val lines = when (result) {
-        is UsbProbeEngine.ProbeResult.Success -> result.lines
-        is UsbProbeEngine.ProbeResult.Failure -> listOf(result.message)
-    }
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = {
-            Text(
-                text = title,
-                style = MaterialTheme.typography.labelLarge,
-            )
-        },
-        text = {
-            Column(
-                modifier = Modifier
-                    .heightIn(max = 460.dp)
-                    .verticalScroll(rememberScrollState()),
-            ) {
-                lines.forEach { line ->
-                    Text(
-                        text = line,
-                        style = MaterialTheme.typography.labelSmall.copy(
-                            fontFamily = FontFamily.Monospace,
-                            lineHeight = 16.sp,
-                        ),
-                        color = ReProbeColors.TextSecondary,
-                    )
-                    Spacer(Modifier.height(3.dp))
-                }
-            }
-        },
-        confirmButton = {
-            TextButton(onClick = onDismiss) {
-                Text("CLOSE", style = MaterialTheme.typography.labelSmall)
-            }
-        },
-    )
-}
-
 
 private data class RawEndpointOption(
     val interfaceId: Int,

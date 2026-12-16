@@ -26,11 +26,11 @@ class CameraModelsTest {
     }
 
     @Test
-    fun `torch is an independent control limited to loupe and low light modes`() {
+    fun `torch is an independent control limited to viewfinder and low light modes`() {
         assertFalse(CameraTuning.shouldEnableTorch(CameraMode.LOW_LIGHT, torchRequested = false))
         assertTrue(CameraTuning.shouldEnableTorch(CameraMode.LOW_LIGHT, torchRequested = true))
-        assertTrue(CameraTuning.shouldEnableTorch(CameraMode.PCB_LOUPE, torchRequested = true))
-        assertFalse(CameraTuning.shouldEnableTorch(CameraMode.PCB_LOUPE, torchRequested = false))
+        assertTrue(CameraTuning.shouldEnableTorch(CameraMode.VIEWFINDER, torchRequested = true))
+        assertFalse(CameraTuning.shouldEnableTorch(CameraMode.VIEWFINDER, torchRequested = false))
         assertFalse(CameraTuning.shouldEnableTorch(CameraMode.OCR_BARCODE, torchRequested = true))
         assertFalse(CameraTuning.shouldEnableTorch(CameraMode.WIFI_AR, torchRequested = true))
     }
@@ -38,7 +38,7 @@ class CameraModelsTest {
     @Test
     fun `torch requires an available flash unit and resets after bind or lens change`() {
         assertFalse(CameraTuning.shouldEnableTorch(CameraMode.LOW_LIGHT, true, hasFlashUnit = false))
-        assertFalse(CameraTuning.shouldEnableTorch(CameraMode.PCB_LOUPE, true, hasFlashUnit = false))
+        assertFalse(CameraTuning.shouldEnableTorch(CameraMode.VIEWFINDER, true, hasFlashUnit = false))
         assertTrue(CameraTuning.shouldEnableTorch(CameraMode.LOW_LIGHT, true, hasFlashUnit = true))
         assertTrue(CameraTuning.torchStateAfterBind(torchOn = true, hasFlashUnit = true))
         assertFalse(CameraTuning.torchStateAfterBind(torchOn = true, hasFlashUnit = false))
@@ -55,10 +55,10 @@ class CameraModelsTest {
     }
 
     @Test
-    fun `mode switch clears torch outside loupe and low light and always clears boost outside low light`() {
+    fun `mode switch clears torch outside viewfinder and low light and always clears boost outside low light`() {
         assertEquals(
             CameraModeSwitchState(torchOn = true, lowLightBoost = false),
-            CameraTuning.stateAfterModeSwitch(CameraMode.PCB_LOUPE, torchOn = true, lowLightBoost = true),
+            CameraTuning.stateAfterModeSwitch(CameraMode.VIEWFINDER, torchOn = true, lowLightBoost = true),
         )
         assertEquals(
             CameraModeSwitchState(torchOn = true, lowLightBoost = true),

@@ -1,7 +1,5 @@
 package com.redline.reprobe8.network
 
-const val PERMISSION_ACCESS_LOCAL_NETWORK = "android.permission.ACCESS_LOCAL_NETWORK"
-
 data class HostPort(val host: String, val port: Int)
 
 object NetworkTargetParser {

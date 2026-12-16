@@ -32,7 +32,7 @@ private val TERMINAL_ENGAGEMENT_STATES = setOf(EngagementStatus.COMPLETED, Engag
 
 /**
  * Phone-local engagement state. Approval and scope live in the model, not in
- * the UI or the LLM. Phase 0 never executes an active tool.
+ * the UI or the LLM. Active tools require explicit single-use approval.
  */
 class EngagementSession private constructor(
     val scope: EngagementScope,
@@ -95,7 +95,7 @@ class EngagementSession private constructor(
             return ToolAuthorization.Denied("Target is outside the approved engagement scope.")
         }
         if (tool.availability == ToolAvailability.PLANNED) {
-            return ToolAuthorization.Denied("Tool is planned and not executable in Phase 0.")
+            return ToolAuthorization.Denied("Tool is planned and not yet executable.")
         }
         if (tool.risk == ToolRisk.READ_ONLY) {
             return ToolAuthorization.Allowed

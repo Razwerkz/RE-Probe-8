@@ -1,5 +1,7 @@
 # Gemini Nano (AICore) Provider Implementation Plan
 
+> **Historical implementation plan:** implementation may have advanced since this plan; treat current source and tests as authoritative.
+
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
 **Goal:** Add Gemini Nano on-device model support (ML Kit GenAI Direct Model Access) as the preferred Auto provider with llama.cpp/Qwen fallback, an explicit Settings provider selector, and provider-aware Inference and Hacking agent flows.

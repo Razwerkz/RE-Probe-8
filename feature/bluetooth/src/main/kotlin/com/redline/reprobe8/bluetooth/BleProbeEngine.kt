@@ -10,6 +10,7 @@ import android.bluetooth.le.ScanResult
 import android.bluetooth.le.ScanSettings
 import android.content.Context
 import android.content.pm.PackageManager
+import com.redline.reprobe8.plugin.DeclaredPermissions
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
@@ -24,12 +25,12 @@ class BleProbeEngine(private val context: Context) {
         context.checkSelfPermission(permission) == PackageManager.PERMISSION_GRANTED
 
     private fun hasScanPermissions(): Boolean =
-        hasPermission(PERMISSION_BLUETOOTH_SCAN) &&
-            hasPermission(PERMISSION_BLUETOOTH_CONNECT) &&
-            hasPermission(PERMISSION_ACCESS_FINE_LOCATION)
+        hasPermission(DeclaredPermissions.BLUETOOTH_SCAN) &&
+            hasPermission(DeclaredPermissions.BLUETOOTH_CONNECT) &&
+            hasPermission(DeclaredPermissions.ACCESS_FINE_LOCATION)
 
     private fun hasConnectPermission(): Boolean =
-        hasPermission(PERMISSION_BLUETOOTH_CONNECT)
+        hasPermission(DeclaredPermissions.BLUETOOTH_CONNECT)
 
     @Suppress("DEPRECATION")
     private fun bluetoothAdapter() =

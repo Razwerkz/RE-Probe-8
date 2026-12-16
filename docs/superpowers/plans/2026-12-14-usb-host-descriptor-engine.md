@@ -1,5 +1,7 @@
 # USB Host Descriptor Engine (Milestone 2) Implementation Plan
 
+> **Historical implementation plan:** USB mode later gained permission-gated CDC/HID/MSC probes and a manual raw endpoint workbench.
+
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
 **Goal:** Turn the USB mode from a STUB into an ACTIVE, read-only USB Host Descriptor Engine that monitors OTG attach/detach and renders device → configuration → interface → endpoint trees with offline VID/PID/class lookup.

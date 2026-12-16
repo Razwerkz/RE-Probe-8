@@ -99,7 +99,7 @@ class AgentToolsTest {
     fun `all live agent tool schemas convert to ML Kit declarations`() {
         val templates = AgentToolbox.deviceToolTemplates()
         assertEquals(
-            listOf("usb.descriptors", "selfdiag.snapshot", "ble.scan", "net.tcp_probe", "ble.gatt"),
+            listOf("usb.descriptors", "selfdiag.snapshot", "ble.scan", "net.tcp_probe", "ble.gatt", FINDING_RECORD_TOOL_ID),
             templates.map { it.spec.id },
         )
         val toolbox = AgentToolbox(
@@ -113,7 +113,7 @@ class AgentToolsTest {
             },
         )
         val specs = toolbox.toolSpecs()
-        assertEquals(5, specs.size)
+        assertEquals(6, specs.size)
         specs.forEach { spec ->
             val declaration = MlKitToolSchemaMapper.toFunctionDeclaration(
                 NanoToolDeclaration(

@@ -1,5 +1,7 @@
 # Decepticon Local Kit (Phase 0) Implementation Plan
 
+> **Historical implementation plan:** the Phase-0 scaffold later gained approved live tools, provider routing (Gemini Nano/Auto) and evidence-backed findings recorded from tool evidence.
+
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
 **Goal:** Fold the portable parts of Decepticon into the phone-local Hacking mode: curated offline skills, an authorization/approval model, a probe-tool contract, and an evidence-backed finding schema — with no Docker, no autonomous execution, and no PC dependency.

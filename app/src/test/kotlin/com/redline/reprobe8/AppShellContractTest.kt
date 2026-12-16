@@ -20,8 +20,8 @@ import com.redline.reprobe8.llm.LlmProviderMode
 import com.redline.reprobe8.llm.ProviderSelection
 import com.redline.reprobe8.llm.ServerStatus
 import com.redline.reprobe8.plugin.DeclaredPermissions
-import com.redline.reprobe8.plugin.PluginStatus
 import com.redline.reprobe8.plugin.ProbeMode
+import com.redline.reprobe8.plugin.PluginStatus
 import com.redline.reprobe8.plugin.ProbePlugin
 import com.redline.reprobe8.plugin.SafetyMode
 import com.redline.reprobe8.re.RePlugin
@@ -58,12 +58,11 @@ class AppShellContractTest {
     }
 
     @Test
-    fun `all eight modes are active with no stubs`() {
+    fun `all eight modes are active`() {
         val plugins = plugins()
 
         val active = plugins.filter { it.status == PluginStatus.ACTIVE }.map { it.mode }
         assertEquals(ProbeMode.entries.toList(), active)
-        assertTrue(plugins.none { it.status == PluginStatus.STUB })
 
         val re = plugins.first { it.mode == ProbeMode.RE }
         assertEquals(PluginStatus.ACTIVE, re.status)
@@ -88,36 +87,44 @@ class AppShellContractTest {
 
         val camera = plugins.first { it.mode == ProbeMode.CAMERA }
         assertEquals(PluginStatus.ACTIVE, camera.status)
-        assertEquals(
-            listOf(DeclaredPermissions.CAMERA, DeclaredPermissions.ACCESS_FINE_LOCATION),
-            camera.requiredPermissions,
-        )
+        assertEquals(listOf(DeclaredPermissions.CAMERA), camera.requiredPermissions)
         assertTrue(camera.summary.isNotBlank())
 
         val hacking = plugins.first { it.mode == ProbeMode.HACKING }
         assertEquals(PluginStatus.ACTIVE, hacking.status)
         assertTrue(hacking.summary.contains("Decepticon") || hacking.summary.contains("Local Agent Kit"))
-        assertEquals(DeclaredPermissions.ALL, hacking.requiredPermissions)
+        assertEquals(
+            listOf(
+                DeclaredPermissions.INTERNET,
+                DeclaredPermissions.USE_LOOPBACK_INTERFACE,
+                DeclaredPermissions.ACCESS_LOCAL_NETWORK,
+                DeclaredPermissions.BLUETOOTH_SCAN,
+                DeclaredPermissions.BLUETOOTH_CONNECT,
+                DeclaredPermissions.ACCESS_FINE_LOCATION,
+            ),
+            hacking.requiredPermissions,
+        )
 
         val inference = plugins.first { it.mode == ProbeMode.INFERENCE }
         assertTrue(inference.requiredPermissions.contains(DeclaredPermissions.USE_LOOPBACK_INTERFACE))
         assertTrue(inference.summary.isNotBlank())
 
         val selfDiag = plugins.first { it.mode == ProbeMode.SELF_DIAG }
-        assertEquals(DeclaredPermissions.ALL, selfDiag.requiredPermissions)
+        assertTrue(selfDiag.requiredPermissions.isEmpty())
         assertTrue(selfDiag.summary.isNotBlank())
     }
 
     @Test
     fun `llm status banner uses the exact offline message`() {
         assertEquals("Online", llmStatusBanner(ServerStatus.ONLINE))
-        assertEquals("Server is off — enable the Local LLM tile", llmStatusBanner(ServerStatus.OFFLINE))
+        assertEquals("Unable to reach inference server.", llmStatusBanner(ServerStatus.OFFLINE))
     }
 
     @Test
-    fun `safety mode badge labels passive only`() {
+    fun `safety mode badge labels passive and armed states`() {
         assertEquals("PASSIVE ONLY", safetyModeLabel(SafetyMode.PASSIVE_ONLY))
         assertEquals("ARMED · APPROVAL REQUIRED", safetyModeLabel(SafetyMode.ARMED_APPROVAL_REQUIRED))
+        assertEquals(SafetyMode.ARMED_APPROVAL_REQUIRED, safetyModeFor(plugins()))
     }
 
     @Test
@@ -218,7 +225,7 @@ class AppShellContractTest {
         assertTrue(unavailable.contains("Settings"))
 
         assertEquals(
-            "Server is off — enable the Local LLM tile",
+            "Unable to reach inference server.",
             llmStatusBanner(ServerStatus.OFFLINE, com.redline.reprobe8.llm.LOCAL_LLM_PROVIDER_INFO),
         )
     }

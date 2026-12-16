@@ -8,13 +8,10 @@ import com.redline.reprobe8.agent.tools.ToolRisk
 import com.redline.reprobe8.bluetooth.BleGattOutcome
 import com.redline.reprobe8.bluetooth.BleProbeEngine
 import com.redline.reprobe8.bluetooth.BleScanOutcome
-import com.redline.reprobe8.bluetooth.PERMISSION_ACCESS_FINE_LOCATION
-import com.redline.reprobe8.bluetooth.PERMISSION_BLUETOOTH_CONNECT
-import com.redline.reprobe8.bluetooth.PERMISSION_BLUETOOTH_SCAN
 import com.redline.reprobe8.llm.LlmFunctionSpec
 import com.redline.reprobe8.llm.LlmToolSpec
 import com.redline.reprobe8.network.NetworkProbeEngine
-import com.redline.reprobe8.network.PERMISSION_ACCESS_LOCAL_NETWORK
+import com.redline.reprobe8.plugin.DeclaredPermissions
 import com.redline.reprobe8.selfdiag.HostTelemetryCollector
 import com.redline.reprobe8.selfdiag.buildSelfDiagReport
 import com.redline.reprobe8.usb.UsbHostCollector
@@ -44,6 +41,8 @@ internal data class DeviceToolTemplate(
     val targetArgument: String? = null,
 )
 
+const val FINDING_RECORD_TOOL_ID = "finding.record"
+
 /** Parses flattened JSON tool arguments; malformed input yields an empty map. */
 fun parseToolArguments(text: String): Map<String, String> = runCatching {
     Json.parseToJsonElement(text.ifBlank { "{}" }).jsonObject.mapValues { (_, value) ->
@@ -51,7 +50,10 @@ fun parseToolArguments(text: String): Map<String, String> = runCatching {
     }
 }.getOrDefault(emptyMap())
 
-class AgentToolbox(val tools: List<AgentTool>) {
+class AgentToolbox(
+    val tools: List<AgentTool>,
+    val ledger: FindingLedger = FindingLedger(),
+) {
     val registry: ToolRegistry = ToolRegistry(tools.map { it.spec })
 
     fun find(name: String): AgentTool? = tools.firstOrNull { it.spec.id == name }
@@ -102,9 +104,9 @@ class AgentToolbox(val tools: List<AgentTool>) {
                     risk = ToolRisk.READ_ONLY,
                     availability = ToolAvailability.AVAILABLE,
                     requiredPermissions = listOf(
-                        PERMISSION_BLUETOOTH_SCAN,
-                        PERMISSION_BLUETOOTH_CONNECT,
-                        PERMISSION_ACCESS_FINE_LOCATION,
+                        DeclaredPermissions.BLUETOOTH_SCAN,
+                        DeclaredPermissions.BLUETOOTH_CONNECT,
+                        DeclaredPermissions.ACCESS_FINE_LOCATION,
                     ),
                     inputHint = "none",
                 ),
@@ -117,7 +119,7 @@ class AgentToolbox(val tools: List<AgentTool>) {
                     description = "Connect to a scoped host/port and report reachability. Active tool: requires per-call approval.",
                     risk = ToolRisk.ACTIVE,
                     availability = ToolAvailability.AVAILABLE,
-                    requiredPermissions = listOf(PERMISSION_ACCESS_LOCAL_NETWORK),
+                    requiredPermissions = listOf(DeclaredPermissions.ACCESS_LOCAL_NETWORK),
                     inputHint = "host, port",
                 ),
                 schema = objectSchema(
@@ -135,7 +137,7 @@ class AgentToolbox(val tools: List<AgentTool>) {
                     description = "Read-only GATT service/characteristic discovery for a scoped Bluetooth address. Active tool: requires per-call approval.",
                     risk = ToolRisk.ACTIVE,
                     availability = ToolAvailability.AVAILABLE,
-                    requiredPermissions = listOf(PERMISSION_BLUETOOTH_CONNECT),
+                    requiredPermissions = listOf(DeclaredPermissions.BLUETOOTH_CONNECT),
                     inputHint = "address",
                 ),
                 schema = objectSchema(
@@ -143,9 +145,30 @@ class AgentToolbox(val tools: List<AgentTool>) {
                 ),
                 targetArgument = "address",
             ),
+            DeviceToolTemplate(
+                spec = ProbeToolSpec(
+                    id = FINDING_RECORD_TOOL_ID,
+                    title = "Record evidence-backed finding",
+                    description = "Record a finding for the current engagement using the evidence collected so far. Call after gathering tool results.",
+                    risk = ToolRisk.READ_ONLY,
+                    availability = ToolAvailability.AVAILABLE,
+                    requiredPermissions = emptyList(),
+                    inputHint = "title, severity, severity_rationale, cwe?, location?",
+                ),
+                schema = objectSchema(
+                    properties = mapOf(
+                        "title" to stringProp("Concise finding title"),
+                        "severity" to stringProp("INFORMATIONAL, LOW, MEDIUM, HIGH or CRITICAL"),
+                        "severity_rationale" to stringProp("Why this severity applies"),
+                        "cwe" to stringProp("Optional CWE identifier"),
+                        "location" to stringProp("Optional affected location or component"),
+                    ),
+                    required = listOf("title", "severity", "severity_rationale"),
+                ),
+            ),
         )
 
-        fun forDevice(context: Context): AgentToolbox {
+        fun forDevice(context: Context, ledger: FindingLedger = FindingLedger()): AgentToolbox {
             val appContext = context.applicationContext
             val networkEngine = NetworkProbeEngine(appContext)
             val bleEngine = BleProbeEngine(appContext)
@@ -221,18 +244,40 @@ class AgentToolbox(val tools: List<AgentTool>) {
                             }
                         }
                     },
+                    tool(FINDING_RECORD_TOOL_ID) { args ->
+                        ledger.recordFinding(
+                            title = args["title"].orEmpty(),
+                            severityInput = args["severity"].orEmpty(),
+                            severityRationale = args["severity_rationale"].orEmpty(),
+                            cwe = args["cwe"],
+                            location = args["location"],
+                        ).fold(
+                            onSuccess = { finding ->
+                                "Recorded ${finding.id}: ${finding.title} " +
+                                    "[${finding.severity}, ${finding.verificationStatus}, evidence=${finding.evidence.size}]"
+                            },
+                            onFailure = { error ->
+                                "Finding rejected: ${error.message ?: "invalid finding"}"
+                            },
+                        )
+                    },
                 ),
+                ledger = ledger,
             )
         }
 
-        fun objectSchema(properties: Map<String, JsonObject>): JsonObject = buildJsonObject {
+        fun objectSchema(
+            properties: Map<String, JsonObject>,
+            required: List<String> = properties.keys.toList(),
+        ): JsonObject = buildJsonObject {
             put("type", "object")
             putJsonObject("properties") {
                 properties.forEach { (name, schema) -> put(name, schema) }
             }
-            if (properties.isNotEmpty()) {
+            val requiredKeys = required.filter { it in properties }
+            if (requiredKeys.isNotEmpty()) {
                 putJsonArray("required") {
-                    properties.keys.forEach { add(JsonPrimitive(it)) }
+                    requiredKeys.forEach { add(JsonPrimitive(it)) }
                 }
             }
         }

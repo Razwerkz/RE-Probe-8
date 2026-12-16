@@ -54,9 +54,13 @@ import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.redline.reprobe8.llm.DEFAULT_MAX_TOKENS
+import com.redline.reprobe8.llm.LlmProviderAvailability
+import com.redline.reprobe8.llm.LlmProviderInfo
 import com.redline.reprobe8.llm.LlmClientApi
 import com.redline.reprobe8.llm.LlmModel
 import com.redline.reprobe8.llm.ModelLoadStatus
+import com.redline.reprobe8.llm.ServerStatus
+import com.redline.reprobe8.llm.isGeminiNano
 import com.redline.reprobe8.plugin.theme.ReProbeColors
 import kotlin.math.roundToInt
 
@@ -72,6 +76,12 @@ fun InferenceScreen(
     ),
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
+    val providerInfo by remember(client) { client.providerInfoFlow() }.collectAsStateWithLifecycle(
+        initialValue = client.providerInfo,
+    )
+    val serverStatus by remember(client) { client.healthFlow() }.collectAsStateWithLifecycle(
+        initialValue = ServerStatus.OFFLINE,
+    )
 
     LaunchedEffect(initialPrompt) {
         if (!initialPrompt.isNullOrBlank()) {
@@ -133,7 +143,7 @@ fun InferenceScreen(
     ) {
         InferenceControls(
             state = state,
-            providerLabel = client.providerInfo.label,
+            providerLabel = providerInfo.label,
             onSelectModel = viewModel::selectModel,
             onRefreshModels = viewModel::refreshModels,
             onSelectMaxTokens = viewModel::selectMaxTokens,
@@ -142,7 +152,11 @@ fun InferenceScreen(
 
         Box(modifier = Modifier.weight(1f)) {
             if (state.messages.isEmpty()) {
-                EmptyChatState(state = state)
+                EmptyChatState(
+                    state = state,
+                    providerInfo = providerInfo,
+                    serverStatus = serverStatus,
+                )
             } else {
                 LazyColumn(
                     state = listState,
@@ -465,17 +479,82 @@ private fun TokenOption(
     }
 }
 
+internal data class InferenceReadiness(
+    val title: String,
+    val detail: String,
+    val ready: Boolean,
+)
+
+internal fun inferenceReadiness(
+    providerInfo: LlmProviderInfo,
+    serverStatus: ServerStatus,
+): InferenceReadiness {
+    if (providerInfo.isGeminiNano) {
+        return when (providerInfo.availability) {
+            LlmProviderAvailability.AVAILABLE -> if (serverStatus == ServerStatus.ONLINE) {
+                InferenceReadiness(
+                    title = "GEMINI NANO READY",
+                    detail = "Ask the active model for hardware diagnostics, snapshot analysis or reverse-engineering notes. Gemini Nano runs through Android AICore.",
+                    ready = true,
+                )
+            } else {
+                InferenceReadiness(
+                    title = "GEMINI NANO NOT READY",
+                    detail = "Unable to reach Gemini Nano through AICore. Check Settings → Gemini Nano (AICore).",
+                    ready = false,
+                )
+            }
+
+            LlmProviderAvailability.DOWNLOADABLE -> InferenceReadiness(
+                title = "GEMINI NANO DOWNLOADABLE",
+                detail = "Open Settings → Gemini Nano (AICore) to download the model before chatting.",
+                ready = false,
+            )
+
+            LlmProviderAvailability.DOWNLOADING -> InferenceReadiness(
+                title = "GEMINI NANO DOWNLOADING",
+                detail = "Wait for the Gemini Nano download to finish in Settings → Gemini Nano (AICore).",
+                ready = false,
+            )
+
+            LlmProviderAvailability.UNAVAILABLE -> InferenceReadiness(
+                title = "GEMINI NANO UNAVAILABLE",
+                detail = "Open Settings → Gemini Nano (AICore) to check or update Gemini Nano, or switch provider in Settings.",
+                ready = false,
+            )
+        }
+    }
+    return if (serverStatus == ServerStatus.ONLINE) {
+        InferenceReadiness(
+            title = "INFERENCE SERVER READY",
+            detail = "Ask the active model for hardware diagnostics, snapshot analysis or reverse-engineering notes. Gemini Nano runs through Android AICore; llama.cpp endpoints are configured in Settings (local by default).",
+            ready = true,
+        )
+    } else {
+        InferenceReadiness(
+            title = "INFERENCE SERVER OFFLINE",
+            detail = "Unable to reach inference server. Check the server URL in Settings and start the inference server.",
+            ready = false,
+        )
+    }
+}
+
 @Composable
-private fun EmptyChatState(state: InferenceUiState) {
+private fun EmptyChatState(
+    state: InferenceUiState,
+    providerInfo: LlmProviderInfo,
+    serverStatus: ServerStatus,
+) {
+    val readiness = inferenceReadiness(providerInfo, serverStatus)
     Column(
         modifier = Modifier
             .fillMaxSize()
             .padding(20.dp),
     ) {
         Text(
-            text = "LOCAL INFERENCE READY",
+            text = readiness.title,
             style = MaterialTheme.typography.labelSmall,
-            color = ReProbeColors.Crimson,
+            color = if (readiness.ready) ReProbeColors.Crimson else ReProbeColors.Warning,
         )
         Spacer(Modifier.height(8.dp))
         Text(
@@ -485,7 +564,7 @@ private fun EmptyChatState(state: InferenceUiState) {
         )
         Spacer(Modifier.height(6.dp))
         Text(
-            text = "Ask the active on-device model for hardware diagnostics, snapshot analysis or reverse-engineering notes. Gemini Nano runs through Android AICore; the local server runs inside Termux. RE Probe 8 never sends prompts off-device.",
+            text = readiness.detail,
             style = MaterialTheme.typography.bodyMedium,
             color = ReProbeColors.TextSecondary,
         )

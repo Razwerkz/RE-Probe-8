@@ -28,6 +28,7 @@ data class HostTelemetry(
     val thermalStatus: String,
     val permissions: List<PermissionAudit>,
     val collectedAtEpochMs: Long,
+    val degradedSources: List<String> = emptyList(),
 )
 
 fun shortPermissionLabel(permission: String): String = permission.substringAfterLast('.')
@@ -66,6 +67,13 @@ fun buildSelfDiagReport(telemetry: HostTelemetry): ProbeReport {
     val summary = "Self-Diagnosis snapshot: $voltageText, ${telemetry.chargingState} (${telemetry.powerSource}), " +
         "$availableMb/$totalMb MB RAM free, thermal ${telemetry.thermalStatus}"
 
+    val notes = buildList {
+        add("Collected on-device by Self-Diagnosis readiness screen")
+        if (telemetry.degradedSources.isNotEmpty()) {
+            add("Degraded telemetry sources: ${telemetry.degradedSources.joinToString(", ")}")
+        }
+    }
+
     return ProbeReport(
         mode = ProbeMode.SELF_DIAG.name,
         generatedAtEpochMs = telemetry.collectedAtEpochMs,
@@ -73,7 +81,7 @@ fun buildSelfDiagReport(telemetry: HostTelemetry): ProbeReport {
         metrics = metrics,
         permissions = permissions,
         findings = findings,
-        notes = listOf("Collected on-device by Self-Diagnosis readiness screen"),
+        notes = notes,
     )
 }
 
@@ -92,21 +100,6 @@ internal data class MemorySnapshot(
     val availableBytes: Long,
 )
 
-internal fun degradedHostTelemetry(
-    collectedAtEpochMs: Long = System.currentTimeMillis(),
-): HostTelemetry = HostTelemetry(
-    batteryVoltageMv = null,
-    batteryCurrentUa = null,
-    batteryTempC = null,
-    chargingState = "UNKNOWN",
-    powerSource = "UNKNOWN",
-    totalRamBytes = 0L,
-    availableRamBytes = 0L,
-    thermalStatus = "UNKNOWN",
-    permissions = DeclaredPermissions.ALL.map { PermissionAudit(it, granted = false) },
-    collectedAtEpochMs = collectedAtEpochMs,
-)
-
 /**
  * Runs each host telemetry source defensively so an OEM framework quirk in one
  * API degrades that reading instead of crashing or stranding the Self-Diagnosis screen.
@@ -118,13 +111,27 @@ internal fun collectHostTelemetrySafely(
     collectPermissions: () -> List<PermissionAudit>,
     now: () -> Long = { System.currentTimeMillis() },
 ): HostTelemetry {
+    val degraded = mutableListOf<String>()
     val battery = runCatching(collectBattery)
-        .getOrElse { BatterySnapshot(null, null, null, "UNKNOWN", "UNKNOWN") }
+        .getOrElse {
+            degraded += "battery"
+            BatterySnapshot(null, null, null, "UNKNOWN", "UNKNOWN")
+        }
     val memory = runCatching(collectMemory)
-        .getOrElse { MemorySnapshot(0L, 0L) }
-    val thermal = runCatching(collectThermal).getOrDefault("UNKNOWN")
+        .getOrElse {
+            degraded += "memory"
+            MemorySnapshot(0L, 0L)
+        }
+    val thermal = runCatching(collectThermal)
+        .getOrElse {
+            degraded += "thermal"
+            "UNKNOWN"
+        }
     val permissions = runCatching(collectPermissions)
-        .getOrElse { DeclaredPermissions.ALL.map { PermissionAudit(it, granted = false) } }
+        .getOrElse {
+            degraded += "permissions"
+            DeclaredPermissions.ALL.map { PermissionAudit(it, granted = false) }
+        }
     return HostTelemetry(
         batteryVoltageMv = battery.voltageMv,
         batteryCurrentUa = battery.currentUa,
@@ -136,6 +143,7 @@ internal fun collectHostTelemetrySafely(
         thermalStatus = thermal,
         permissions = permissions,
         collectedAtEpochMs = now(),
+        degradedSources = degraded,
     )
 }
 

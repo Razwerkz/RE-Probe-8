@@ -1,5 +1,7 @@
 # Network & Bluetooth Probes (Milestone 4) Implementation Plan
 
+> **Historical implementation plan:** all eight modes are now ACTIVE; live throttle countdown and permission metadata were later cleaned up.
+
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task.
 
 **Goal:** Turn Network and Bluetooth modes into ACTIVE, manual, permission-gated probe modules: local TCP/HTTP/TLS/mDNS/SSDP inspection and BLE scanning with a 4-per-30s throttle plus a read-only GATT explorer.

@@ -1,5 +1,7 @@
 # Camera Probes & PC Tethering (Milestone 5) Implementation Plan
 
+> **Historical implementation plan:** superseded by later camera changes. NIR/UVC and PWM/LED modes were removed, PCB Loupe was renamed VIEWFINDER, and Wi-Fi AR now uses ARCore auto-pins plus torch intensity controls.
+
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task.
 
 **Goal:** Turn Camera mode ACTIVE with a CameraX-based PCB loupe, OCR/barcode capture, NV low-light boost, NIR/UVC detector, and PWM/LED luminance viewer; add a loopback-only PC tethering HTTP bridge reachable from a workstation via `adb forward`.

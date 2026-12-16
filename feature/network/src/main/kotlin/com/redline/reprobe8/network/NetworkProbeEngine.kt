@@ -6,6 +6,7 @@ import android.net.nsd.NsdManager
 import android.net.nsd.NsdServiceInfo
 import android.os.Handler
 import android.os.Looper
+import com.redline.reprobe8.plugin.DeclaredPermissions
 import java.net.DatagramPacket
 import java.net.DatagramSocket
 import java.net.InetAddress
@@ -31,7 +32,7 @@ class NetworkProbeEngine(private val context: Context) {
     }
 
     private fun hasLocalNetworkPermission(): Boolean =
-        context.checkSelfPermission(PERMISSION_ACCESS_LOCAL_NETWORK) == PackageManager.PERMISSION_GRANTED
+        context.checkSelfPermission(DeclaredPermissions.ACCESS_LOCAL_NETWORK) == PackageManager.PERMISSION_GRANTED
 
     suspend fun probeTcp(host: String, port: Int, timeoutMs: Int = 2_000): ProbeResult =
         withContext(Dispatchers.IO) {

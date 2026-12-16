@@ -43,6 +43,9 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.redline.reprobe8.agent.engagement.EngagementScope
 import com.redline.reprobe8.agent.engagement.EngagementSession
 import com.redline.reprobe8.agent.engagement.EngagementStatus
+import com.redline.reprobe8.agent.findings.Finding
+import com.redline.reprobe8.agent.findings.FindingSeverity
+import com.redline.reprobe8.agent.findings.FindingVerificationStatus
 import com.redline.reprobe8.agent.skills.Skill
 import com.redline.reprobe8.agent.skills.SkillCatalog
 import com.redline.reprobe8.agent.skills.SkillParser
@@ -52,6 +55,8 @@ import com.redline.reprobe8.llm.LlmClientApi
 import com.redline.reprobe8.llm.LlmProviderAvailability
 import com.redline.reprobe8.llm.toolRunBlockedReason
 import com.redline.reprobe8.plugin.theme.ReProbeColors
+import com.redline.reprobe8.plugin.ui.ProbeSectionTitle
+import com.redline.reprobe8.plugin.ui.ProbeStatusPill
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.launch
@@ -73,7 +78,8 @@ private val SKILL_ASSET_PATHS = listOf(
 fun HackingScreen(client: LlmClientApi, modifier: Modifier = Modifier) {
     val context = LocalContext.current.applicationContext
     val catalog = remember(context) { loadSkillCatalog(context) }
-    val toolbox = remember(context) { AgentToolbox.forDevice(context) }
+    val ledger = remember { FindingLedger() }
+    val toolbox = remember(context, ledger) { AgentToolbox.forDevice(context, ledger) }
     val registry = toolbox.registry
     val providerInfo by remember(client) { client.providerInfoFlow() }.collectAsStateWithLifecycle(
         initialValue = client.providerInfo,
@@ -99,6 +105,7 @@ fun HackingScreen(client: LlmClientApi, modifier: Modifier = Modifier) {
     var agentLogs by remember { mutableStateOf<List<String>>(emptyList()) }
     var agentResult by remember { mutableStateOf<String?>(null) }
     var agentError by remember { mutableStateOf<String?>(null) }
+    var findings by remember { mutableStateOf<List<Finding>>(emptyList()) }
     var pendingApproval by remember { mutableStateOf<AgentApprovalRequest?>(null) }
     var approvalDeferred by remember { mutableStateOf<CompletableDeferred<Boolean>?>(null) }
 
@@ -123,7 +130,7 @@ fun HackingScreen(client: LlmClientApi, modifier: Modifier = Modifier) {
                     color = ReProbeColors.TextPrimary,
                 )
             }
-            StatusPill(
+            ProbeStatusPill(
                 text = providerInfo.label.uppercase(),
                 color = if (providerInfo.availability == LlmProviderAvailability.AVAILABLE) {
                     ReProbeColors.Online
@@ -135,8 +142,8 @@ fun HackingScreen(client: LlmClientApi, modifier: Modifier = Modifier) {
 
         Spacer(Modifier.height(10.dp))
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            StatusPill("LOCAL TOOLS LIVE", ReProbeColors.Crimson)
-            StatusPill("PASSIVE DEFAULT · ACTIVE NEEDS SIGN-OFF", ReProbeColors.Warning)
+            ProbeStatusPill("LOCAL TOOLS LIVE", ReProbeColors.Crimson)
+            ProbeStatusPill("PASSIVE DEFAULT · ACTIVE NEEDS SIGN-OFF", ReProbeColors.Warning)
         }
         Spacer(Modifier.height(8.dp))
         Text(
@@ -146,7 +153,7 @@ fun HackingScreen(client: LlmClientApi, modifier: Modifier = Modifier) {
         )
 
         Spacer(Modifier.height(18.dp))
-        SectionTitle("SKILLS", "${catalog.all().size} OFFLINE PLAYBOOKS")
+        ProbeSectionTitle("SKILLS", "${catalog.all().size} OFFLINE PLAYBOOKS")
         OutlinedTextField(
             value = skillQuery,
             onValueChange = { skillQuery = it },
@@ -171,7 +178,7 @@ fun HackingScreen(client: LlmClientApi, modifier: Modifier = Modifier) {
         }
 
         Spacer(Modifier.height(18.dp))
-        SectionTitle("ENGAGEMENT", "SCOPE + HUMAN APPROVAL")
+        ProbeSectionTitle("ENGAGEMENT", "SCOPE + HUMAN APPROVAL")
         OutlinedTextField(
             value = targetInput,
             onValueChange = {
@@ -237,6 +244,10 @@ fun HackingScreen(client: LlmClientApi, modifier: Modifier = Modifier) {
                     session = created
                     sessionStatus = created.status
                     agentError = null
+                    agentLogs = emptyList()
+                    agentResult = null
+                    ledger.clear()
+                    findings = emptyList()
                 }
             },
             enabled = confirmed && !agentRunning,
@@ -267,7 +278,7 @@ fun HackingScreen(client: LlmClientApi, modifier: Modifier = Modifier) {
         }
 
         Spacer(Modifier.height(18.dp))
-        SectionTitle("AGENT", "${providerInfo.label.uppercase()} · TOOL CALLING")
+        ProbeSectionTitle("AGENT", "${providerInfo.label.uppercase()} · TOOL CALLING")
         Text(
             text = "${providerInfo.label} plans up to 3 tool rounds. Read-only tools execute inside an approved engagement; active tools pause for a one-time approval on every call. Out-of-scope targets are denied.",
             style = MaterialTheme.typography.bodySmall,
@@ -344,6 +355,7 @@ fun HackingScreen(client: LlmClientApi, modifier: Modifier = Modifier) {
                             } catch (error: Exception) {
                                 agentError = "Agent failed: ${error.message ?: error::class.simpleName}"
                             } finally {
+                                findings = ledger.snapshot()
                                 agentRunning = false
                             }
                         }
@@ -411,7 +423,7 @@ fun HackingScreen(client: LlmClientApi, modifier: Modifier = Modifier) {
         }
 
         Spacer(Modifier.height(18.dp))
-        SectionTitle("TOOLS", "${registry.all().size} LIVE IN CONTRACT")
+        ProbeSectionTitle("TOOLS", "${registry.all().size} LIVE IN CONTRACT")
         Text(
             text = "Live tools execute only inside an approved engagement. ACTIVE tools need a single-use per-call approval; out-of-scope targets are denied. Raw USB endpoint workbench and reverse-engineering binary teardown stay manual-only and are never exposed to the agent.",
             style = MaterialTheme.typography.bodySmall,
@@ -424,25 +436,32 @@ fun HackingScreen(client: LlmClientApi, modifier: Modifier = Modifier) {
         }
 
         Spacer(Modifier.height(18.dp))
-        SectionTitle("FINDINGS", "EVIDENCE-BACKED SCHEMA")
-        Surface(
-            modifier = Modifier.fillMaxWidth(),
-            shape = RoundedCornerShape(8.dp),
-            color = ReProbeColors.Steel,
-            border = BorderStroke(1.dp, ReProbeColors.Border),
-        ) {
-            Column(modifier = Modifier.padding(12.dp)) {
-                Text(
-                    text = "NO FINDINGS RECORDED",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = ReProbeColors.Warning,
-                )
-                Spacer(Modifier.height(5.dp))
-                Text(
-                    text = "Schema is ready: severity + rationale, verification status, report status, CWE/location, evidence IDs. VERIFIED findings require at least one evidence record and duplicate evidence IDs are rejected.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = ReProbeColors.TextSecondary,
-                )
+        ProbeSectionTitle("FINDINGS", "${findings.size} RECORDED")
+        if (findings.isEmpty()) {
+            Surface(
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(8.dp),
+                color = ReProbeColors.Steel,
+                border = BorderStroke(1.dp, ReProbeColors.Border),
+            ) {
+                Column(modifier = Modifier.padding(12.dp)) {
+                    Text(
+                        text = "NO FINDINGS RECORDED",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = ReProbeColors.Warning,
+                    )
+                    Spacer(Modifier.height(5.dp))
+                    Text(
+                        text = "Findings are recorded by the agent with ${FINDING_RECORD_TOOL_ID} after gathering tool evidence. VERIFIED findings require at least one evidence record and duplicate evidence IDs are rejected.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = ReProbeColors.TextSecondary,
+                    )
+                }
+            }
+        } else {
+            findings.forEach { finding ->
+                FindingCard(finding)
+                Spacer(Modifier.height(8.dp))
             }
         }
 
@@ -529,41 +548,6 @@ private fun loadSkillCatalog(context: Context): SkillCatalog {
 }
 
 @Composable
-private fun SectionTitle(title: String, detail: String) {
-    Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-        Text(
-            text = title,
-            style = MaterialTheme.typography.labelSmall,
-            color = ReProbeColors.Crimson,
-        )
-        Spacer(Modifier.weight(1f))
-        Text(
-            text = detail,
-            style = MaterialTheme.typography.labelSmall,
-            color = ReProbeColors.TextSecondary,
-        )
-    }
-    Spacer(Modifier.height(7.dp))
-}
-
-@Composable
-private fun StatusPill(text: String, color: Color) {
-    Surface(
-        shape = RoundedCornerShape(4.dp),
-        color = color.copy(alpha = 0.10f),
-        border = BorderStroke(1.dp, color.copy(alpha = 0.55f)),
-    ) {
-        Text(
-            text = text,
-            style = MaterialTheme.typography.labelSmall,
-            color = color,
-            fontSize = 9.sp,
-            modifier = Modifier.padding(horizontal = 7.dp, vertical = 4.dp),
-        )
-    }
-}
-
-@Composable
 private fun SkillRow(skill: Skill, onRead: () -> Unit) {
     Surface(
         modifier = Modifier.fillMaxWidth(),
@@ -631,7 +615,7 @@ private fun EngagementCard(
                     color = ReProbeColors.TextSecondary,
                 )
                 Spacer(Modifier.weight(1f))
-                StatusPill(
+                ProbeStatusPill(
                     text = displayStatus.name,
                     color = when (displayStatus) {
                         EngagementStatus.APPROVED -> ReProbeColors.Online
@@ -707,7 +691,7 @@ private fun ToolRow(tool: ProbeToolSpec) {
                     color = ReProbeColors.TextPrimary,
                 )
                 Spacer(Modifier.weight(1f))
-                StatusPill(
+                ProbeStatusPill(
                     text = tool.risk.name,
                     color = when (tool.risk) {
                         ToolRisk.READ_ONLY -> ReProbeColors.Online
@@ -729,6 +713,74 @@ private fun ToolRow(tool: ProbeToolSpec) {
                 style = MaterialTheme.typography.labelSmall,
                 color = ReProbeColors.TextSecondary,
             )
+        }
+    }
+}
+
+@Composable
+private fun FindingCard(finding: Finding) {
+    val severityColor = when (finding.severity) {
+        FindingSeverity.CRITICAL, FindingSeverity.HIGH -> ReProbeColors.Danger
+        FindingSeverity.MEDIUM -> ReProbeColors.Warning
+        FindingSeverity.LOW, FindingSeverity.INFORMATIONAL -> ReProbeColors.Online
+    }
+    Surface(
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(8.dp),
+        color = ReProbeColors.Steel,
+        border = BorderStroke(1.dp, severityColor.copy(alpha = 0.55f)),
+    ) {
+        Column(modifier = Modifier.padding(12.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    text = "${finding.id} · ${finding.title}",
+                    style = MaterialTheme.typography.labelLarge,
+                    color = ReProbeColors.TextPrimary,
+                    modifier = Modifier.weight(1f),
+                )
+                ProbeStatusPill(finding.severity.name, severityColor)
+            }
+            Spacer(Modifier.height(4.dp))
+            Text(
+                text = "${finding.verificationStatus} · ${finding.reportStatus}",
+                style = MaterialTheme.typography.labelSmall,
+                color = if (finding.verificationStatus == FindingVerificationStatus.VERIFIED) ReProbeColors.Online else ReProbeColors.Warning,
+            )
+            Spacer(Modifier.height(4.dp))
+            Text(
+                text = finding.severityRationale,
+                style = MaterialTheme.typography.bodySmall,
+                color = ReProbeColors.TextSecondary,
+            )
+            if (!finding.cwe.isNullOrBlank() || !finding.location.isNullOrBlank()) {
+                Spacer(Modifier.height(4.dp))
+                Text(
+                    text = listOfNotNull(
+                        finding.cwe?.takeIf { it.isNotBlank() }?.let { "CWE: $it" },
+                        finding.location?.takeIf { it.isNotBlank() }?.let { "LOCATION: $it" },
+                    ).joinToString(" · "),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = ReProbeColors.TextSecondary,
+                )
+            }
+            if (finding.evidence.isNotEmpty()) {
+                Spacer(Modifier.height(6.dp))
+                Text(
+                    text = "EVIDENCE (${finding.evidence.size})",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = ReProbeColors.Crimson,
+                )
+                finding.evidence.forEach { item ->
+                    Text(
+                        text = "${item.id}: ${item.summary}",
+                        style = MaterialTheme.typography.labelSmall.copy(
+                            fontFamily = FontFamily.Monospace,
+                            lineHeight = 16.sp,
+                        ),
+                        color = ReProbeColors.TextSecondary,
+                    )
+                }
+            }
         }
     }
 }

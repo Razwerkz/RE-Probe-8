@@ -40,7 +40,11 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
+import com.redline.reprobe8.plugin.DeclaredPermissions
 import com.redline.reprobe8.plugin.theme.ReProbeColors
+import com.redline.reprobe8.plugin.ui.ProbeLinesDialog
+import com.redline.reprobe8.plugin.ui.ProbeSectionTitle
+import com.redline.reprobe8.plugin.ui.ProbeStatusPill
 import kotlinx.coroutines.launch
 
 @Composable
@@ -48,7 +52,7 @@ fun NetworkScreen(modifier: Modifier = Modifier) {
     val context = LocalContext.current.applicationContext
     val engine = remember(context) { NetworkProbeEngine(context) }
     val scope = rememberCoroutineScope()
-    val requestedPermission = remember { PERMISSION_ACCESS_LOCAL_NETWORK }
+    val requestedPermission = remember { DeclaredPermissions.ACCESS_LOCAL_NETWORK }
     var permissionGranted by remember {
         mutableStateOf(
             ContextCompat.checkSelfPermission(context, requestedPermission) == PackageManager.PERMISSION_GRANTED,
@@ -111,7 +115,7 @@ fun NetworkScreen(modifier: Modifier = Modifier) {
                     color = ReProbeColors.TextPrimary,
                 )
             }
-            StatusPill(
+            ProbeStatusPill(
                 text = if (permissionGranted) "PERMISSION GRANTED" else "PERMISSION NEEDED",
                 color = if (permissionGranted) ReProbeColors.Online else ReProbeColors.Warning,
             )
@@ -119,8 +123,8 @@ fun NetworkScreen(modifier: Modifier = Modifier) {
 
         Spacer(Modifier.height(10.dp))
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            StatusPill("MANUAL / READ-ONLY PROBES", ReProbeColors.Crimson)
-            StatusPill("BOUNDED TIMEOUTS", ReProbeColors.TextSecondary)
+            ProbeStatusPill("MANUAL / READ-ONLY PROBES", ReProbeColors.Crimson)
+            ProbeStatusPill("BOUNDED TIMEOUTS", ReProbeColors.TextSecondary)
         }
         Spacer(Modifier.height(8.dp))
         Text(
@@ -144,7 +148,7 @@ fun NetworkScreen(modifier: Modifier = Modifier) {
         }
 
         Spacer(Modifier.height(18.dp))
-        SectionTitle("TCP PROBE", "HOST + PORT")
+        ProbeSectionTitle("TCP PROBE", "HOST + PORT")
         OutlinedTextField(
             value = hostInput,
             onValueChange = { hostInput = it },
@@ -185,7 +189,7 @@ fun NetworkScreen(modifier: Modifier = Modifier) {
         }
 
         Spacer(Modifier.height(18.dp))
-        SectionTitle("HTTP / TLS PROBE", "NO REDIRECTS")
+        ProbeSectionTitle("HTTP / TLS PROBE", "NO REDIRECTS")
         OutlinedTextField(
             value = urlInput,
             onValueChange = { urlInput = it },
@@ -206,7 +210,7 @@ fun NetworkScreen(modifier: Modifier = Modifier) {
         }
 
         Spacer(Modifier.height(18.dp))
-        SectionTitle("DISCOVERY", "BOUNDED WINDOWS")
+        ProbeSectionTitle("DISCOVERY", "BOUNDED WINDOWS")
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             Button(
                 enabled = !isProbing,
@@ -233,93 +237,21 @@ fun NetworkScreen(modifier: Modifier = Modifier) {
 
         Spacer(Modifier.height(18.dp))
         Text(
-            text = "Network probes stay on the phone unless you enter another target. Cleartext HTTP is permitted only for 127.0.0.1/localhost by the app network security config.",
+            text = "Network probes stay on the phone unless you enter another target. Cleartext HTTP is permitted only for 127.0.0.1, localhost and ::1 by the app network security config.",
             style = MaterialTheme.typography.labelSmall,
             color = ReProbeColors.TextSecondary,
         )
     }
 
     result?.let { probeResult ->
-        NetworkResultDialog(result = probeResult, onDismiss = { result = null })
+        val title = when (probeResult) {
+            is NetworkProbeEngine.ProbeResult.Success -> probeResult.title
+            is NetworkProbeEngine.ProbeResult.Failure -> "NETWORK PROBE FAILED"
+        }
+        val lines = when (probeResult) {
+            is NetworkProbeEngine.ProbeResult.Success -> probeResult.lines
+            is NetworkProbeEngine.ProbeResult.Failure -> listOf(probeResult.message)
+        }
+        ProbeLinesDialog(title = title, lines = lines, onDismiss = { result = null })
     }
-}
-
-@Composable
-private fun SectionTitle(title: String, detail: String) {
-    Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-        Text(
-            text = title,
-            style = MaterialTheme.typography.labelSmall,
-            color = ReProbeColors.Crimson,
-        )
-        Spacer(Modifier.weight(1f))
-        Text(
-            text = detail,
-            style = MaterialTheme.typography.labelSmall,
-            color = ReProbeColors.TextSecondary,
-        )
-    }
-    Spacer(Modifier.height(7.dp))
-}
-
-@Composable
-private fun StatusPill(text: String, color: Color) {
-    Surface(
-        shape = RoundedCornerShape(4.dp),
-        color = color.copy(alpha = 0.10f),
-        border = BorderStroke(1.dp, color.copy(alpha = 0.55f)),
-    ) {
-        Text(
-            text = text,
-            style = MaterialTheme.typography.labelSmall,
-            color = color,
-            fontSize = 9.sp,
-            modifier = Modifier.padding(horizontal = 7.dp, vertical = 4.dp),
-        )
-    }
-}
-
-@Composable
-private fun NetworkResultDialog(
-    result: NetworkProbeEngine.ProbeResult,
-    onDismiss: () -> Unit,
-) {
-    val title = when (result) {
-        is NetworkProbeEngine.ProbeResult.Success -> result.title
-        is NetworkProbeEngine.ProbeResult.Failure -> "NETWORK PROBE FAILED"
-    }
-    val lines = when (result) {
-        is NetworkProbeEngine.ProbeResult.Success -> result.lines
-        is NetworkProbeEngine.ProbeResult.Failure -> listOf(result.message)
-    }
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = {
-            Text(text = title, style = MaterialTheme.typography.labelLarge)
-        },
-        text = {
-            Column(
-                modifier = Modifier
-                    .heightIn(max = 460.dp)
-                    .verticalScroll(rememberScrollState()),
-            ) {
-                lines.forEach { line ->
-                    Text(
-                        text = line,
-                        style = MaterialTheme.typography.labelSmall.copy(
-                            fontFamily = FontFamily.Monospace,
-                            lineHeight = 16.sp,
-                        ),
-                        color = ReProbeColors.TextSecondary,
-                    )
-                    Spacer(Modifier.height(3.dp))
-                }
-            }
-        },
-        confirmButton = {
-            TextButton(onClick = onDismiss) {
-                Text("CLOSE", style = MaterialTheme.typography.labelSmall)
-            }
-        },
-    )
 }

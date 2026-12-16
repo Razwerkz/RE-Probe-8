@@ -212,7 +212,7 @@ fun SettingsSheet(
             )
             Spacer(Modifier.height(4.dp))
             Text(
-                text = "Points at the llama.cpp server running locally inside Termux. RE Probe 8 never starts, stops or manages Termux and never reads GGUF files.",
+                text = "Points at an OpenAI-compatible llama.cpp server. The default is loopback inside Termux; remote HTTPS endpoints are also allowed, in which case prompts leave the device. RE Probe 8 never starts, stops or manages Termux and never reads GGUF files.",
                 style = MaterialTheme.typography.bodySmall,
                 color = ReProbeColors.TextSecondary,
             )
@@ -273,7 +273,7 @@ fun SettingsSheet(
             }
             Spacer(Modifier.height(8.dp))
             Text(
-                text = "Cleartext HTTP is permitted only for 127.0.0.1 and localhost. Health checks poll every 5 seconds while the app is foregrounded.",
+                text = "Cleartext HTTP is permitted only for 127.0.0.1, localhost and ::1. Health checks poll every 5 seconds while the app is foregrounded.",
                 style = MaterialTheme.typography.labelSmall,
                 color = ReProbeColors.TextSecondary,
             )

@@ -310,4 +310,17 @@ class ReaMcpClientTest {
         assertTrue(client.listTools() is McpResult.Failure)
         assertTrue(client.disconnect() is McpResult.Success)
     }
+
+    @Test
+    fun `rejects non loopback mcp endpoints before sending requests`() {
+        for (endpoint in listOf("https://example.com/mcp/rea", "http://192.168.1.5:8080/mcp/rea")) {
+            val client = ReaMcpClient(endpoint)
+            val result = client.connect()
+            assertTrue(result is McpResult.Failure)
+            assertTrue((result as McpResult.Failure).message.contains("loopback", ignoreCase = true))
+            assertTrue(client.callTool("rea_status") is McpResult.Failure)
+        }
+        val noSession = ReaMcpClient("https://example.com/mcp/rea")
+        assertTrue(noSession.disconnect() is McpResult.Success)
+    }
 }

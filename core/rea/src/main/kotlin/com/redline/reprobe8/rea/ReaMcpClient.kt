@@ -12,6 +12,7 @@ import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
 import kotlinx.serialization.json.putJsonObject
+import okhttp3.HttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
@@ -26,8 +27,9 @@ sealed interface McpResult<out T> {
 data class McpTool(val name: String, val description: String)
 
 /**
- * Minimal streamable-HTTP MCP client for a REA bridge (phone-local
- * `llm-server` at `/mcp/rea`, or a PC-hosted bridge through adb reverse).
+ * Minimal streamable-HTTP MCP client for a loopback REA bridge (for example a
+ * local bridge at `/mcp/rea`, or a PC-hosted bridge through adb reverse).
+ * Non-loopback endpoints are rejected.
  *
  * Follows the MCP lifecycle: initialize (captures Mcp-Session-Id and negotiated
  * protocol version), notifications/initialized, tools/list with cursor paging,
@@ -174,11 +176,11 @@ class ReaMcpClient(
     /** Ends the MCP session with DELETE /mcp and clears local session state. */
     fun disconnect(): McpResult<Unit> {
         val hadSession = initialized || sessionId != null
-        val url = endpointUrl.trim().toHttpUrlOrNull()
         if (!hadSession) return McpResult.Success(Unit)
+        val url = loopbackUrlOrNull(endpointUrl)
         if (url == null) {
             clearSession()
-            return McpResult.Failure("Invalid REA MCP URL.")
+            return McpResult.Failure(LOOPBACK_ENDPOINT_ERROR)
         }
         val builder = Request.Builder()
             .url(url)
@@ -259,8 +261,8 @@ class ReaMcpClient(
         expectResponse: Boolean,
         expectedId: Int?,
     ): McpResult<JsonElement> {
-        val url = endpointUrl.trim().toHttpUrlOrNull()
-            ?: return McpResult.Failure("Invalid REA MCP URL.")
+        val url = loopbackUrlOrNull(endpointUrl)
+            ?: return McpResult.Failure(LOOPBACK_ENDPOINT_ERROR)
         val builder = Request.Builder()
             .url(url)
             .header("Content-Type", "application/json")
@@ -348,8 +350,16 @@ class ReaMcpClient(
         } ?: parsed.firstOrNull()
     }
 
+    private fun loopbackUrlOrNull(raw: String): HttpUrl? {
+        val url = raw.trim().toHttpUrlOrNull() ?: return null
+        val host = url.host.lowercase().removeSurrounding("[", "]")
+        return if (host == "127.0.0.1" || host == "localhost" || host == "::1") url else null
+    }
+
     companion object {
         const val DEFAULT_PROTOCOL_VERSION = "2025-06-18"
+        const val LOOPBACK_ENDPOINT_ERROR =
+            "REA MCP endpoint must be a loopback URL (127.0.0.1, localhost or ::1)."
         private const val MAX_LIST_PAGES = 50
         private val JSON_MEDIA = "application/json; charset=utf-8".toMediaType()
 
