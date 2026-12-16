@@ -19,6 +19,6 @@ class BluetoothPlugin : ProbePlugin {
 
     @Composable
     override fun Content(onSendToInference: (String) -> Unit) {
-        BluetoothScreen()
+        BluetoothScreen(onSendToInference = onSendToInference)
     }
 }

@@ -48,7 +48,10 @@ import com.redline.reprobe8.plugin.ui.ProbeStatusPill
 import kotlinx.coroutines.launch
 
 @Composable
-fun NetworkScreen(modifier: Modifier = Modifier) {
+fun NetworkScreen(
+    modifier: Modifier = Modifier,
+    onSendToInference: (String) -> Unit = {},
+) {
     val context = LocalContext.current.applicationContext
     val engine = remember(context) { NetworkProbeEngine(context) }
     val scope = rememberCoroutineScope()
@@ -188,6 +191,54 @@ fun NetworkScreen(modifier: Modifier = Modifier) {
             Text("TCP PROBE", style = MaterialTheme.typography.labelMedium, color = Color.White)
         }
 
+        Spacer(Modifier.height(8.dp))
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Button(
+                enabled = !isProbing,
+                onClick = {
+                    withPermission {
+                        val parsed = NetworkTargetParser.parseHostPort(
+                            text = "${hostInput.trim()}:${portInput.ifBlank { "80" }.trim()}",
+                        )
+                        parsed.fold(
+                            onSuccess = { target ->
+                                launchProbe { engine.probeBanner(target.host, target.port) }
+                            },
+                            onFailure = { error ->
+                                result = NetworkProbeEngine.ProbeResult.Failure(
+                                    error.message ?: "Invalid host/port.",
+                                )
+                            },
+                        )
+                    }
+                },
+            ) {
+                Text("BANNER PROBE", style = MaterialTheme.typography.labelSmall, color = Color.White)
+            }
+            Button(
+                enabled = !isProbing,
+                onClick = {
+                    withPermission {
+                        val parsed = NetworkTargetParser.parseHostPort(
+                            text = "${hostInput.trim()}:${portInput.ifBlank { "443" }.trim()}",
+                        )
+                        parsed.fold(
+                            onSuccess = { target ->
+                                launchProbe { engine.probeTls(target.host, target.port) }
+                            },
+                            onFailure = { error ->
+                                result = NetworkProbeEngine.ProbeResult.Failure(
+                                    error.message ?: "Invalid host/port.",
+                                )
+                            },
+                        )
+                    }
+                },
+            ) {
+                Text("TLS PROBE", style = MaterialTheme.typography.labelSmall, color = Color.White)
+            }
+        }
+
         Spacer(Modifier.height(18.dp))
         ProbeSectionTitle("HTTP / TLS PROBE", "NO REDIRECTS")
         OutlinedTextField(
@@ -225,6 +276,13 @@ fun NetworkScreen(modifier: Modifier = Modifier) {
                 Text("SSDP DISCOVERY", style = MaterialTheme.typography.labelSmall, color = Color.White)
             }
         }
+        Spacer(Modifier.height(8.dp))
+        Button(
+            enabled = !isProbing,
+            onClick = { launchProbe { engine.localSnapshot() } },
+        ) {
+            Text("LOCAL SNAPSHOT", style = MaterialTheme.typography.labelSmall, color = Color.White)
+        }
 
         if (isProbing) {
             Spacer(Modifier.height(10.dp))
@@ -252,6 +310,18 @@ fun NetworkScreen(modifier: Modifier = Modifier) {
             is NetworkProbeEngine.ProbeResult.Success -> probeResult.lines
             is NetworkProbeEngine.ProbeResult.Failure -> listOf(probeResult.message)
         }
-        ProbeLinesDialog(title = title, lines = lines, onDismiss = { result = null })
+        val report = buildString {
+            appendLine(title)
+            lines.forEach { appendLine(it) }
+        }.trimEnd()
+        ProbeLinesDialog(
+            title = title,
+            lines = lines,
+            onDismiss = { result = null },
+            onSendToInference = {
+                onSendToInference(report)
+                result = null
+            },
+        )
     }
 }

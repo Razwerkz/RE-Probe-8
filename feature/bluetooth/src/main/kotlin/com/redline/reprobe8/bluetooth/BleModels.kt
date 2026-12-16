@@ -113,17 +113,70 @@ object GattNames {
         shortUuidRegex.matchEntire(uuid.trim())?.groupValues?.getOrNull(1)?.lowercase()
 }
 
+object BleAdvertisementFormatter {
+    fun hex(bytes: ByteArray, maxBytes: Int = 24): String {
+        val limit = minOf(bytes.size, maxBytes.coerceAtLeast(0))
+        val text = (0 until limit).joinToString("") {
+            String.format(java.util.Locale.US, "%02X", bytes[it].toInt() and 0xFF)
+        }
+        return if (bytes.size > limit) "$text…" else text
+    }
+}
+
 data class BleScanDevice(
     val name: String?,
     val address: String,
     val rssi: Int,
     val serviceUuids: List<String>,
+    val txPower: Int? = null,
+    val connectable: Boolean? = null,
+    val manufacturerData: Map<Int, String> = emptyMap(),
+    val serviceData: Map<String, String> = emptyMap(),
 )
 
 data class BleScanResult(
     val devices: List<BleScanDevice>,
     val elapsedMs: Long,
 )
+data class ClassicScanDevice(
+    val name: String?,
+    val address: String,
+    val rssi: Int?,
+    val deviceClass: Int?,
+    val className: String,
+)
+
+data class ClassicScanResult(
+    val devices: List<ClassicScanDevice>,
+    val elapsedMs: Long,
+)
+
+sealed interface ClassicScanOutcome {
+    data class Success(val result: ClassicScanResult) : ClassicScanOutcome
+    data class Failure(val message: String) : ClassicScanOutcome
+}
+
+object ClassicBluetoothFormatter {
+    fun deviceClassLabel(deviceClass: Int?): String {
+        if (deviceClass == null) return "unknown"
+        val major = (deviceClass ushr 8) and 0x1F
+        val label = when (major) {
+            0x01 -> "COMPUTER"
+            0x02 -> "PHONE"
+            0x03 -> "LAN_ACCESS"
+            0x04 -> "AUDIO_VIDEO"
+            0x05 -> "PERIPHERAL"
+            0x06 -> "IMAGING"
+            0x07 -> "WEARABLE"
+            0x08 -> "TOY"
+            0x09 -> "HEALTH"
+            else -> "MAJOR_0x${major.toString(16).uppercase()}"
+        }
+        return "$label (0x${deviceClass.toString(16).uppercase()})"
+    }
+}
+
+
 
 sealed interface BleScanOutcome {
     data class Success(val result: BleScanResult) : BleScanOutcome

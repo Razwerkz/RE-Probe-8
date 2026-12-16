@@ -61,7 +61,10 @@ import kotlinx.coroutines.withContext
 private const val ACTION_USB_PERMISSION = "com.redline.reprobe8.USB_PERMISSION"
 
 @Composable
-fun UsbScreen(modifier: Modifier = Modifier) {
+fun UsbScreen(
+    modifier: Modifier = Modifier,
+    onSendToInference: (String) -> Unit = {},
+) {
     val context = LocalContext.current.applicationContext
     val collector = remember(context) { UsbHostCollector(context) }
     val engine = remember(context) { UsbProbeEngine(context) }
@@ -266,7 +269,19 @@ fun UsbScreen(modifier: Modifier = Modifier) {
             is UsbProbeEngine.ProbeResult.Success -> result.lines
             is UsbProbeEngine.ProbeResult.Failure -> listOf(result.message)
         }
-        ProbeLinesDialog(title = title, lines = lines, onDismiss = { probeResult = null })
+        val report = buildString {
+            appendLine(title)
+            lines.forEach { appendLine(it) }
+        }.trimEnd()
+        ProbeLinesDialog(
+            title = title,
+            lines = lines,
+            onDismiss = { probeResult = null },
+            onSendToInference = {
+                onSendToInference(report)
+                probeResult = null
+            },
+        )
     }
 
     rawDialogDevice?.let { device ->

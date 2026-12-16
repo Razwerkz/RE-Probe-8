@@ -8,10 +8,13 @@ import com.redline.reprobe8.agent.tools.ToolRisk
 import com.redline.reprobe8.bluetooth.BleGattOutcome
 import com.redline.reprobe8.bluetooth.BleProbeEngine
 import com.redline.reprobe8.bluetooth.BleScanOutcome
+import com.redline.reprobe8.bluetooth.ClassicScanOutcome
 import com.redline.reprobe8.llm.LlmFunctionSpec
 import com.redline.reprobe8.llm.LlmToolSpec
 import com.redline.reprobe8.network.NetworkProbeEngine
+import com.redline.reprobe8.network.WifiSurveyEngine
 import com.redline.reprobe8.plugin.DeclaredPermissions
+import com.redline.reprobe8.selfdiag.DeviceSensorSnapshot
 import com.redline.reprobe8.selfdiag.HostTelemetryCollector
 import com.redline.reprobe8.selfdiag.buildSelfDiagReport
 import com.redline.reprobe8.usb.UsbHostCollector
@@ -153,6 +156,142 @@ class AgentToolbox(
             ),
             DeviceToolTemplate(
                 spec = ProbeToolSpec(
+                    id = "net.banner_probe",
+                    title = "Service banner probe",
+                    description = "Connect to a scoped host/port and read the server greeting if one is sent. No client payload. Active tool: requires per-call approval.",
+                    risk = ToolRisk.ACTIVE,
+                    availability = ToolAvailability.AVAILABLE,
+                    requiredPermissions = listOf(DeclaredPermissions.ACCESS_LOCAL_NETWORK),
+                    inputHint = "host, port",
+                ),
+                schema = objectSchema(
+                    properties = mapOf(
+                        "host" to stringProp("Target host inside the approved scope"),
+                        "port" to intProp("TCP port 1..65535"),
+                    ),
+                    required = listOf("host", "port"),
+                ),
+                targetArgument = "host",
+            ),
+            DeviceToolTemplate(
+                spec = ProbeToolSpec(
+                    id = "net.tls_probe",
+                    title = "TLS certificate probe",
+                    description = "Perform a TLS handshake with a scoped host/port and report protocol, cipher and certificate details. Active tool: requires per-call approval.",
+                    risk = ToolRisk.ACTIVE,
+                    availability = ToolAvailability.AVAILABLE,
+                    requiredPermissions = listOf(DeclaredPermissions.ACCESS_LOCAL_NETWORK),
+                    inputHint = "host, port",
+                ),
+                schema = objectSchema(
+                    properties = mapOf(
+                        "host" to stringProp("Target host inside the approved scope"),
+                        "port" to intProp("TLS port 1..65535"),
+                    ),
+                    required = listOf("host", "port"),
+                ),
+                targetArgument = "host",
+            ),
+            DeviceToolTemplate(
+                spec = ProbeToolSpec(
+                    id = "net.mdns_discover",
+                    title = "mDNS service discovery",
+                    description = "Bounded mDNS browse for local services. Optional service_type defaults to _services._dns-sd._udp.",
+                    risk = ToolRisk.READ_ONLY,
+                    availability = ToolAvailability.AVAILABLE,
+                    requiredPermissions = listOf(DeclaredPermissions.ACCESS_LOCAL_NETWORK),
+                    inputHint = "optional service_type",
+                ),
+                schema = objectSchema(
+                    properties = mapOf("service_type" to stringProp("Optional mDNS service type to browse")),
+                    required = emptyList(),
+                ),
+            ),
+            DeviceToolTemplate(
+                spec = ProbeToolSpec(
+                    id = "net.ssdp_discover",
+                    title = "SSDP/UPnP discovery",
+                    description = "Bounded SSDP M-SEARCH discovery of local UPnP services.",
+                    risk = ToolRisk.READ_ONLY,
+                    availability = ToolAvailability.AVAILABLE,
+                    requiredPermissions = listOf(DeclaredPermissions.ACCESS_LOCAL_NETWORK),
+                    inputHint = "none",
+                ),
+                schema = objectSchema(emptyMap()),
+            ),
+            DeviceToolTemplate(
+                spec = ProbeToolSpec(
+                    id = "net.local_snapshot",
+                    title = "Local network snapshot",
+                    description = "Report active transports, interfaces, addresses, DNS, proxy and VPN state.",
+                    risk = ToolRisk.READ_ONLY,
+                    availability = ToolAvailability.AVAILABLE,
+                    requiredPermissions = listOf(DeclaredPermissions.ACCESS_NETWORK_STATE),
+                    inputHint = "none",
+                ),
+                schema = objectSchema(emptyMap()),
+            ),
+            DeviceToolTemplate(
+                spec = ProbeToolSpec(
+                    id = "net.port_inventory",
+                    title = "Bounded port inventory",
+                    description = "TCP-connect checks on a small fixed set of common ports for one scoped host. Active tool: requires per-call approval.",
+                    risk = ToolRisk.ACTIVE,
+                    availability = ToolAvailability.AVAILABLE,
+                    requiredPermissions = listOf(DeclaredPermissions.ACCESS_LOCAL_NETWORK),
+                    inputHint = "host",
+                ),
+                schema = objectSchema(
+                    properties = mapOf("host" to stringProp("Target host inside the approved scope")),
+                    required = listOf("host"),
+                ),
+                targetArgument = "host",
+            ),
+            DeviceToolTemplate(
+                spec = ProbeToolSpec(
+                    id = "wifi.survey",
+                    title = "Wi-Fi survey",
+                    description = "List system-cached nearby Wi-Fi access points with RSSI, channel/band and capabilities.",
+                    risk = ToolRisk.READ_ONLY,
+                    availability = ToolAvailability.AVAILABLE,
+                    requiredPermissions = listOf(
+                        DeclaredPermissions.ACCESS_WIFI_STATE,
+                        DeclaredPermissions.ACCESS_FINE_LOCATION,
+                    ),
+                    inputHint = "none",
+                ),
+                schema = objectSchema(emptyMap()),
+            ),
+            DeviceToolTemplate(
+                spec = ProbeToolSpec(
+                    id = "bt.classic_scan",
+                    title = "Bluetooth Classic scan",
+                    description = "Bounded Bluetooth Classic discovery with name, address, RSSI and device class.",
+                    risk = ToolRisk.READ_ONLY,
+                    availability = ToolAvailability.AVAILABLE,
+                    requiredPermissions = listOf(
+                        DeclaredPermissions.BLUETOOTH_SCAN,
+                        DeclaredPermissions.BLUETOOTH_CONNECT,
+                        DeclaredPermissions.ACCESS_FINE_LOCATION,
+                    ),
+                    inputHint = "none",
+                ),
+                schema = objectSchema(emptyMap()),
+            ),
+            DeviceToolTemplate(
+                spec = ProbeToolSpec(
+                    id = "device.sensor_snapshot",
+                    title = "Device sensor snapshot",
+                    description = "Brief SensorManager snapshot of ambient light, proximity, pressure, magnetometer, accelerometer, rotation vector and hinge angle.",
+                    risk = ToolRisk.READ_ONLY,
+                    availability = ToolAvailability.AVAILABLE,
+                    requiredPermissions = emptyList(),
+                    inputHint = "none",
+                ),
+                schema = objectSchema(emptyMap()),
+            ),
+            DeviceToolTemplate(
+                spec = ProbeToolSpec(
                     id = "ble.gatt",
                     title = "BLE GATT explorer",
                     description = "Read-only GATT service/characteristic discovery for a scoped Bluetooth address. Active tool: requires per-call approval.",
@@ -223,13 +362,24 @@ class AgentToolbox(
                         when (val result = bleEngine.scanBle(5_000L)) {
                             is BleScanOutcome.Success -> {
                                 val lines = result.result.devices.map { device ->
+                                    val extras = buildList {
+                                        device.connectable?.let { add(if (it) "CONNECTABLE" else "NON-CONNECTABLE") }
+                                        device.txPower?.let { add("TX=${it}dBm") }
+                                        device.manufacturerData.forEach { (company, data) ->
+                                            add("MFR=0x${company.toString(16).uppercase()}:$data")
+                                        }
+                                        device.serviceData.forEach { (uuid, data) ->
+                                            add("SVC=$uuid:$data")
+                                        }
+                                    }.joinToString(" ").let { if (it.isEmpty()) "" else " $it" }
                                     String.format(
                                         Locale.US,
-                                        "%s %s RSSI=%d UUIDs=%d",
+                                        "%s %s RSSI=%d UUIDs=%d%s",
                                         device.name ?: "(unnamed)",
                                         device.address,
                                         device.rssi,
                                         device.serviceUuids.size,
+                                        extras,
                                     )
                                 }
                                 if (lines.isEmpty()) "No BLE devices found." else lines.joinToString("\n")
@@ -275,6 +425,85 @@ class AgentToolbox(
                                 }
                             }
                         }
+                    },
+                    tool("net.banner_probe") { args ->
+                        val host = args["host"].orEmpty().trim()
+                        val port = args["port"]?.trim()?.toIntOrNull()
+                        if (host.isBlank() || port == null || port !in 1..65535) {
+                            "Missing host or invalid port."
+                        } else {
+                            when (val result = networkEngine.probeBanner(host, port)) {
+                                is NetworkProbeEngine.ProbeResult.Success ->
+                                    result.lines.joinToString("\n")
+                                is NetworkProbeEngine.ProbeResult.Failure -> result.message
+                            }
+                        }
+                    },
+                    tool("net.tls_probe") { args ->
+                        val host = args["host"].orEmpty().trim()
+                        val port = args["port"]?.trim()?.toIntOrNull()
+                        if (host.isBlank() || port == null || port !in 1..65535) {
+                            "Missing host or invalid port."
+                        } else {
+                            when (val result = networkEngine.probeTls(host, port)) {
+                                is NetworkProbeEngine.ProbeResult.Success ->
+                                    result.lines.joinToString("\n")
+                                is NetworkProbeEngine.ProbeResult.Failure -> result.message
+                            }
+                        }
+                    },
+                    tool("net.mdns_discover") { args ->
+                        val serviceType = args["service_type"]?.trim()?.takeIf { it.isNotEmpty() }
+                            ?: "_services._dns-sd._udp."
+                        when (val result = networkEngine.discoverMdns(serviceType = serviceType)) {
+                            is NetworkProbeEngine.ProbeResult.Success -> result.lines.joinToString("\n")
+                            is NetworkProbeEngine.ProbeResult.Failure -> result.message
+                        }
+                    },
+                    tool("net.ssdp_discover") {
+                        when (val result = networkEngine.discoverSsdp()) {
+                            is NetworkProbeEngine.ProbeResult.Success -> result.lines.joinToString("\n")
+                            is NetworkProbeEngine.ProbeResult.Failure -> result.message
+                        }
+                    },
+                    tool("net.local_snapshot") {
+                        when (val result = networkEngine.localSnapshot()) {
+                            is NetworkProbeEngine.ProbeResult.Success -> result.lines.joinToString("\n")
+                            is NetworkProbeEngine.ProbeResult.Failure -> result.message
+                        }
+                    },
+                    tool("net.port_inventory") { args ->
+                        val host = args["host"].orEmpty().trim()
+                        if (host.isBlank()) {
+                            "Missing host."
+                        } else {
+                            when (val result = networkEngine.inventoryPorts(host)) {
+                                is NetworkProbeEngine.ProbeResult.Success -> result.lines.joinToString("\n")
+                                is NetworkProbeEngine.ProbeResult.Failure -> result.message
+                            }
+                        }
+                    },
+                    tool("wifi.survey") {
+                        when (val result = WifiSurveyEngine(appContext).recentScanResults()) {
+                            is NetworkProbeEngine.ProbeResult.Success -> result.lines.joinToString("\n")
+                            is NetworkProbeEngine.ProbeResult.Failure -> result.message
+                        }
+                    },
+                    tool("bt.classic_scan") {
+                        when (val result = bleEngine.scanClassic(12_000L)) {
+                            is ClassicScanOutcome.Success -> {
+                                val lines = result.result.devices.map { device ->
+                                    val name = device.name ?: "(unnamed)"
+                                    val rssi = device.rssi?.let { " RSSI=$it" }.orEmpty()
+                                    "$name ${device.address}$rssi · ${device.className}"
+                                }
+                                if (lines.isEmpty()) "No Bluetooth Classic devices found." else lines.joinToString("\n")
+                            }
+                            is ClassicScanOutcome.Failure -> result.message
+                        }
+                    },
+                    tool("device.sensor_snapshot") {
+                        DeviceSensorSnapshot(appContext).sample().joinToString("\n")
                     },
                     tool("ble.gatt") { args ->
                         val address = args["address"].orEmpty().trim()

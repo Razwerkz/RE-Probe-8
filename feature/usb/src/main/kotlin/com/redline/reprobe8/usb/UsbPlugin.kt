@@ -14,6 +14,6 @@ class UsbPlugin : ProbePlugin {
 
     @Composable
     override fun Content(onSendToInference: (String) -> Unit) {
-        UsbScreen()
+        UsbScreen(onSendToInference = onSendToInference)
     }
 }

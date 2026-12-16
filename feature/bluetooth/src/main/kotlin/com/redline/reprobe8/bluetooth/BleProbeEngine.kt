@@ -1,5 +1,6 @@
 package com.redline.reprobe8.bluetooth
 
+import android.bluetooth.BluetoothAdapter
 import android.bluetooth.BluetoothDevice
 import android.bluetooth.BluetoothGatt
 import android.bluetooth.BluetoothGattCallback
@@ -8,8 +9,12 @@ import android.bluetooth.BluetoothProfile
 import android.bluetooth.le.ScanCallback
 import android.bluetooth.le.ScanResult
 import android.bluetooth.le.ScanSettings
+import android.content.BroadcastReceiver
 import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
 import android.content.pm.PackageManager
+import androidx.core.content.ContextCompat
 import com.redline.reprobe8.plugin.DeclaredPermissions
 import android.os.Handler
 import android.os.Looper
@@ -85,15 +90,35 @@ class BleProbeEngine(private val context: Context) {
                     val device = result.device
                     val address = runCatching { device.address }.getOrNull() ?: return
                     val name = runCatching { device.name }.getOrNull() ?: result.scanRecord?.deviceName
-                    val uuids = result.scanRecord?.serviceUuids
+                    val record = result.scanRecord
+                    val uuids = record?.serviceUuids
                         ?.map { parcelUuid -> parcelUuid.uuid.toString() }
                         ?: emptyList()
+                    val manufacturerData = buildMap {
+                        val sparse = record?.manufacturerSpecificData
+                        if (sparse != null) {
+                            for (index in 0 until sparse.size()) {
+                                put(sparse.keyAt(index), BleAdvertisementFormatter.hex(sparse.valueAt(index)))
+                            }
+                        }
+                    }
+                    val serviceData = record?.serviceData
+                        ?.mapKeys { it.key.uuid.toString() }
+                        ?.mapValues { BleAdvertisementFormatter.hex(it.value) }
+                        ?: emptyMap()
+                    val txPower = record?.txPowerLevel
+                        ?: runCatching { result.txPower }.getOrNull()?.takeIf { it != 127 }
+                    val connectable = runCatching { result.isConnectable }.getOrNull()
                     synchronized(found) {
                         found[address] = BleScanDevice(
                             name = name,
                             address = address,
                             rssi = result.rssi,
                             serviceUuids = uuids,
+                            txPower = txPower,
+                            connectable = connectable,
+                            manufacturerData = manufacturerData,
+                            serviceData = serviceData,
                         )
                     }
                 }
@@ -142,6 +167,132 @@ class BleProbeEngine(private val context: Context) {
                         // Scanner may already be stopped.
                     }
                 }
+            }
+        }
+    }
+
+    @Suppress("DEPRECATION")
+    suspend fun scanClassic(timeoutMs: Long = 12_000L): ClassicScanOutcome {
+        if (!hasScanPermissions()) {
+            return ClassicScanOutcome.Failure(
+                "BLUETOOTH_SCAN, BLUETOOTH_CONNECT and ACCESS_FINE_LOCATION permissions are required.",
+            )
+        }
+        val adapter = bluetoothAdapter()
+            ?: return ClassicScanOutcome.Failure("Bluetooth adapter is unavailable.")
+        if (!adapter.isEnabled) {
+            return ClassicScanOutcome.Failure("Bluetooth is turned off.")
+        }
+        val started = SystemClock.elapsedRealtime()
+        val found = LinkedHashMap<String, ClassicScanDevice>()
+        val completed = AtomicBoolean(false)
+        val handler = Handler(Looper.getMainLooper())
+        return suspendCancellableCoroutine { continuation ->
+            var timeout: Runnable? = null
+            var classicReceiver: BroadcastReceiver? = null
+            fun cleanup() {
+                timeout?.let { handler.removeCallbacks(it) }
+                classicReceiver?.let { receiver ->
+                    try {
+                        context.unregisterReceiver(receiver)
+                    } catch (_: Exception) {
+                        // Receiver may not have been registered.
+                    }
+                }
+                try {
+                    if (adapter.isDiscovering) adapter.cancelDiscovery()
+                } catch (_: Exception) {
+                    // Discovery may already be stopped.
+                }
+            }
+            fun finish(outcome: ClassicScanOutcome) {
+                if (!completed.compareAndSet(false, true)) return
+                cleanup()
+                if (continuation.isActive) continuation.resume(outcome)
+            }
+            val receiver = object : BroadcastReceiver() {
+                override fun onReceive(context: Context?, intent: Intent?) {
+                    when (intent?.action) {
+                        BluetoothDevice.ACTION_FOUND -> {
+                            @Suppress("DEPRECATION")
+                            val device = intent.getParcelableExtra<BluetoothDevice>(BluetoothDevice.EXTRA_DEVICE)
+                                ?: return
+                            val address = runCatching { device.address }.getOrNull() ?: return
+                            val name = runCatching { device.name }.getOrNull()
+                            val rssi = intent.getShortExtra(BluetoothDevice.EXTRA_RSSI, Short.MIN_VALUE)
+                                .takeIf { it != Short.MIN_VALUE }
+                                ?.toInt()
+                            val deviceClass = runCatching { device.bluetoothClass?.deviceClass }.getOrNull()
+                            found[address] = ClassicScanDevice(
+                                name = name,
+                                address = address,
+                                rssi = rssi,
+                                deviceClass = deviceClass,
+                                className = ClassicBluetoothFormatter.deviceClassLabel(deviceClass),
+                            )
+                        }
+
+                        BluetoothAdapter.ACTION_DISCOVERY_FINISHED -> {
+                            val devices = found.values.sortedWith(
+                                compareByDescending<ClassicScanDevice> { it.rssi ?: Int.MIN_VALUE }
+                                    .thenBy { it.address },
+                            )
+                            finish(
+                                ClassicScanOutcome.Success(
+                                    ClassicScanResult(
+                                        devices = devices,
+                                        elapsedMs = SystemClock.elapsedRealtime() - started,
+                                    ),
+                                ),
+                            )
+                        }
+                    }
+                }
+            }
+            classicReceiver = receiver
+            val filter = IntentFilter().apply {
+                addAction(BluetoothDevice.ACTION_FOUND)
+                addAction(BluetoothAdapter.ACTION_DISCOVERY_FINISHED)
+            }
+            try {
+                ContextCompat.registerReceiver(
+                    context,
+                    receiver,
+                    filter,
+                    ContextCompat.RECEIVER_EXPORTED,
+                )
+            } catch (error: Exception) {
+                continuation.resume(
+                    ClassicScanOutcome.Failure(
+                        "Bluetooth Classic receiver registration failed: ${error.message ?: error::class.simpleName}",
+                    ),
+                )
+                return@suspendCancellableCoroutine
+            }
+            val discoveryStarted = try {
+                adapter.startDiscovery()
+            } catch (error: Exception) {
+                finish(ClassicScanOutcome.Failure("Bluetooth Classic discovery failed: ${error.message ?: error::class.simpleName}"))
+                return@suspendCancellableCoroutine
+            }
+            if (!discoveryStarted) {
+                finish(ClassicScanOutcome.Failure("Bluetooth Classic discovery could not start."))
+                return@suspendCancellableCoroutine
+            }
+            timeout = Runnable {
+                val devices = found.values.sortedByDescending { it.rssi ?: Int.MIN_VALUE }
+                finish(
+                    ClassicScanOutcome.Success(
+                        ClassicScanResult(
+                            devices = devices,
+                            elapsedMs = SystemClock.elapsedRealtime() - started,
+                        ),
+                    ),
+                )
+            }
+            handler.postDelayed(timeout!!, timeoutMs)
+            continuation.invokeOnCancellation {
+                if (completed.compareAndSet(false, true)) cleanup()
             }
         }
     }

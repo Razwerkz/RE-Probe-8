@@ -18,6 +18,6 @@ class RePlugin : ProbePlugin {
 
     @Composable
     override fun Content(onSendToInference: (String) -> Unit) {
-        ReScreen()
+        ReScreen(onSendToInference = onSendToInference)
     }
 }

@@ -98,6 +98,8 @@ class AppShellContractTest {
                 DeclaredPermissions.INTERNET,
                 DeclaredPermissions.USE_LOOPBACK_INTERFACE,
                 DeclaredPermissions.ACCESS_LOCAL_NETWORK,
+                DeclaredPermissions.ACCESS_NETWORK_STATE,
+                DeclaredPermissions.ACCESS_WIFI_STATE,
                 DeclaredPermissions.BLUETOOTH_SCAN,
                 DeclaredPermissions.BLUETOOTH_CONNECT,
                 DeclaredPermissions.ACCESS_FINE_LOCATION,

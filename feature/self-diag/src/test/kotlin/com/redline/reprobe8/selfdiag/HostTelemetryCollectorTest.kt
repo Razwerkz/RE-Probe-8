@@ -84,6 +84,7 @@ class HostTelemetryCollectorTest {
                 "android.permission.INTERNET",
                 "android.permission.USE_LOOPBACK_INTERFACE",
                 "android.permission.ACCESS_LOCAL_NETWORK",
+                "android.permission.ACCESS_NETWORK_STATE",
                 "android.permission.ACCESS_WIFI_STATE",
                 "android.permission.BLUETOOTH_SCAN",
                 "android.permission.BLUETOOTH_CONNECT",

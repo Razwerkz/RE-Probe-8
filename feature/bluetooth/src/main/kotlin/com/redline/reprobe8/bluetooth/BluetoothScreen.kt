@@ -56,7 +56,10 @@ private val BLE_PERMISSIONS = listOf(
 )
 
 @Composable
-fun BluetoothScreen(modifier: Modifier = Modifier) {
+fun BluetoothScreen(
+    modifier: Modifier = Modifier,
+    onSendToInference: (String) -> Unit = {},
+) {
     val context = LocalContext.current.applicationContext
     val engine = remember(context) { BleProbeEngine(context) }
     val scope = rememberCoroutineScope()
@@ -314,7 +317,19 @@ fun BluetoothScreen(modifier: Modifier = Modifier) {
             is BleGattOutcome.Success -> outcome.lines
             is BleGattOutcome.Failure -> listOf(outcome.message)
         }
-        ProbeLinesDialog(title = title, lines = lines, onDismiss = { gattOutcome = null })
+        val report = buildString {
+            appendLine(title)
+            lines.forEach { appendLine(it) }
+        }.trimEnd()
+        ProbeLinesDialog(
+            title = title,
+            lines = lines,
+            onDismiss = { gattOutcome = null },
+            onSendToInference = {
+                onSendToInference(report)
+                gattOutcome = null
+            },
+        )
     }
 }
 
@@ -357,6 +372,25 @@ private fun BleDeviceCard(
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
+            val advertisementDetail = buildList {
+                device.connectable?.let { add(if (it) "CONNECTABLE" else "NON-CONNECTABLE") }
+                device.txPower?.let { add("TX $it dBm") }
+                device.manufacturerData.forEach { (company, data) ->
+                    add("MFR 0x${company.toString(16).uppercase()} $data")
+                }
+                device.serviceData.forEach { (uuid, data) ->
+                    add("SVC $uuid=$data")
+                }
+            }.joinToString(" · ")
+            if (advertisementDetail.isNotBlank()) {
+                Text(
+                    text = advertisementDetail,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = ReProbeColors.TextSecondary,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
             Spacer(Modifier.height(4.dp))
             TextButton(onClick = onExploreGatt, enabled = enabled) {
                 Text(

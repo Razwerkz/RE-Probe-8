@@ -62,7 +62,10 @@ private const val MAX_FILE_BYTES = 2 * 1024 * 1024
 private const val MAX_REA_OUTPUT_CHARS = 12_000
 
 @Composable
-fun ReScreen(modifier: Modifier = Modifier) {
+fun ReScreen(
+    modifier: Modifier = Modifier,
+    onSendToInference: (String) -> Unit = {},
+) {
     val context = LocalContext.current.applicationContext
     val scope = rememberCoroutineScope()
 
@@ -262,6 +265,24 @@ fun ReScreen(modifier: Modifier = Modifier) {
                         style = MaterialTheme.typography.labelMedium,
                         color = if (current.magic != null) ReProbeColors.Online else ReProbeColors.Warning,
                     )
+                    Spacer(Modifier.height(4.dp))
+                    TextButton(
+                        onClick = {
+                            onSendToInference(
+                                buildReAnalysisReport(
+                                    fileName = fileName,
+                                    analysis = current,
+                                    truncated = truncated,
+                                ),
+                            )
+                        },
+                    ) {
+                        Text(
+                            text = "SEND ANALYSIS TO INFERENCE",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = ReProbeColors.Crimson,
+                        )
+                    }
                 }
             }
             Spacer(Modifier.height(8.dp))
@@ -467,6 +488,24 @@ private fun labelMono() = MaterialTheme.typography.labelSmall.copy(
     fontFamily = FontFamily.Monospace,
     lineHeight = 16.sp,
 )
+
+private fun buildReAnalysisReport(
+    fileName: String?,
+    analysis: ReAnalysis,
+    truncated: Boolean,
+): String = buildString {
+    appendLine("RE file analysis: ${fileName ?: "selected file"}")
+    appendLine("Size: ${analysis.size} bytes${if (truncated) " (truncated to 2 MiB)" else ""}")
+    appendLine("Magic: ${analysis.magic?.let { "${it.name} - ${it.description}" } ?: "unknown"}")
+    if (analysis.structFields.isNotEmpty()) {
+        appendLine("Struct fields:")
+        analysis.structFields.forEach { appendLine("0x${it.offset.toString(16)} ${it.size} ${it.name} = ${it.value}") }
+    }
+    if (analysis.strings.isNotEmpty()) {
+        appendLine("Strings (${analysis.strings.size}):")
+        analysis.strings.take(50).forEach { appendLine(it) }
+    }
+}.trimEnd()
 
 private fun displayName(context: Context, uri: Uri): String {
     val queried = runCatching {

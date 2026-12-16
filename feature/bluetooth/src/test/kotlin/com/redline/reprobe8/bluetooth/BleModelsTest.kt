@@ -67,4 +67,19 @@ class BleModelsTest {
         assertEquals("BROADCAST, WRITE NO RESPONSE, INDICATE", GattNames.describeProperties(0x01 or 0x04 or 0x20))
         assertEquals("NONE", GattNames.describeProperties(0))
     }
+
+    @Test
+    fun `advertisement formatter renders bounded uppercase hex`() {
+        assertEquals("0102FF", BleAdvertisementFormatter.hex(byteArrayOf(1, 2, 0xFF.toByte())))
+        assertEquals("0102…", BleAdvertisementFormatter.hex(byteArrayOf(1, 2, 3), maxBytes = 2))
+        assertEquals("", BleAdvertisementFormatter.hex(ByteArray(0)))
+    }
+
+    @Test
+    fun `classic bluetooth device class labels decode major class`() {
+        assertEquals("unknown", ClassicBluetoothFormatter.deviceClassLabel(null))
+        assertTrue(ClassicBluetoothFormatter.deviceClassLabel(0x0400).startsWith("AUDIO_VIDEO"))
+        assertTrue(ClassicBluetoothFormatter.deviceClassLabel(0x0200).startsWith("PHONE"))
+        assertTrue(ClassicBluetoothFormatter.deviceClassLabel(0x1F00).contains("MAJOR_0x1F"))
+    }
 }

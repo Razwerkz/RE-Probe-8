@@ -83,6 +83,7 @@ fun ProbeLinesDialog(
     title: String,
     lines: List<String>,
     onDismiss: () -> Unit,
+    onSendToInference: (() -> Unit)? = null,
 ) {
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -109,8 +110,19 @@ fun ProbeLinesDialog(
             }
         },
         confirmButton = {
-            TextButton(onClick = onDismiss) {
-                Text("CLOSE", style = MaterialTheme.typography.labelSmall)
+            Row {
+                if (onSendToInference != null) {
+                    TextButton(onClick = onSendToInference) {
+                        Text(
+                            "SEND TO INFERENCE",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = ReProbeColors.Crimson,
+                        )
+                    }
+                }
+                TextButton(onClick = onDismiss) {
+                    Text("CLOSE", style = MaterialTheme.typography.labelSmall)
+                }
             }
         },
     )

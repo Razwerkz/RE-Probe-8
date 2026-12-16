@@ -14,10 +14,11 @@ class NetworkPlugin : ProbePlugin {
     override val requiredPermissions: List<String> = listOf(
         "android.permission.INTERNET",
         DeclaredPermissions.ACCESS_LOCAL_NETWORK,
+        DeclaredPermissions.ACCESS_NETWORK_STATE,
     )
 
     @Composable
     override fun Content(onSendToInference: (String) -> Unit) {
-        NetworkScreen()
+        NetworkScreen(onSendToInference = onSendToInference)
     }
 }

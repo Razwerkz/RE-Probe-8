@@ -2,22 +2,36 @@ package com.redline.reprobe8.network
 
 import android.content.Context
 import android.content.pm.PackageManager
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
 import android.net.nsd.NsdManager
 import android.net.nsd.NsdServiceInfo
 import android.os.Handler
 import android.os.Looper
 import com.redline.reprobe8.plugin.DeclaredPermissions
+import java.io.IOException
 import java.net.DatagramPacket
 import java.net.DatagramSocket
 import java.net.InetAddress
 import java.net.InetSocketAddress
+import java.net.NetworkInterface
 import java.net.Socket
 import java.net.SocketTimeoutException
+import java.security.KeyStore
+import java.security.SecureRandom
+import java.security.cert.X509Certificate
 import java.util.Locale
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
+import javax.net.ssl.SSLContext
+import javax.net.ssl.SSLSocket
+import javax.net.ssl.TrustManagerFactory
+import javax.net.ssl.X509TrustManager
 import kotlin.coroutines.resume
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
@@ -100,6 +114,197 @@ class NetworkProbeEngine(private val context: Context) {
                 client.dispatcher.executorService.shutdown()
             }
         }
+
+    suspend fun inventoryPorts(
+        host: String,
+        timeoutMs: Int = 350,
+        ports: List<Int> = PortInventory.DEFAULT_PORTS,
+    ): ProbeResult = withContext(Dispatchers.IO) {
+        if (!hasLocalNetworkPermission()) {
+            return@withContext ProbeResult.Failure("ACCESS_LOCAL_NETWORK permission is not granted.")
+        }
+        val address = try {
+            InetAddress.getByName(host)
+        } catch (error: Exception) {
+            return@withContext ProbeResult.Failure("Could not resolve host: ${error.message ?: "unknown error"}")
+        }
+        val openPorts = coroutineScope {
+            ports.chunked(6).flatMap { chunk ->
+                chunk.map { port ->
+                    async(Dispatchers.IO) { port to checkPort(address, port, timeoutMs) }
+                }.awaitAll()
+            }
+        }.filter { it.second }.map { it.first }.sorted()
+        ProbeResult.Success(
+            title = "PORT INVENTORY",
+            lines = listOf(
+                "Target: $host",
+                "Checked ports: ${PortInventory.formatCheckedPorts()}",
+                "Ports checked: ${ports.size}",
+                "Open ports: ${PortInventory.formatOpenPorts(openPorts)}",
+                "No payload was sent; TCP connect checks only.",
+            ),
+        )
+    }
+
+    private fun checkPort(address: InetAddress, port: Int, timeoutMs: Int): Boolean =
+        try {
+            Socket().use { socket ->
+                socket.connect(InetSocketAddress(address, port), timeoutMs)
+                true
+            }
+        } catch (_: Exception) {
+            false
+        }
+
+    suspend fun probeBanner(host: String, port: Int, timeoutMs: Int = 2_000): ProbeResult =
+        withContext(Dispatchers.IO) {
+            if (!hasLocalNetworkPermission()) {
+                return@withContext ProbeResult.Failure("ACCESS_LOCAL_NETWORK permission is not granted.")
+            }
+            try {
+                Socket().use { socket ->
+                    socket.connect(InetSocketAddress(host, port), timeoutMs)
+                    socket.soTimeout = timeoutMs
+                    val buffer = ByteArray(512)
+                    val read = try {
+                        socket.getInputStream().read(buffer)
+                    } catch (_: SocketTimeoutException) {
+                        -1
+                    } catch (_: IOException) {
+                        -1
+                    }
+                    if (read <= 0) {
+                        ProbeResult.Failure("No service banner received within ${timeoutMs}ms.")
+                    } else {
+                        val bytes = buffer.copyOf(read)
+                        ProbeResult.Success(
+                            title = "SERVICE BANNER",
+                            lines = listOf(
+                                "Target: $host:$port",
+                                "Remote: ${socket.inetAddress?.hostAddress ?: host}",
+                                "Read: $read bytes",
+                                "ASCII: ${BannerFormatter.ascii(bytes)}",
+                                "Hex: ${BannerFormatter.hex(bytes)}",
+                                "No client payload was sent.",
+                            ),
+                        )
+                    }
+                }
+            } catch (error: Exception) {
+                ProbeResult.Failure("Banner probe failed: ${error.message ?: error::class.simpleName}")
+            }
+        }
+
+    suspend fun probeTls(host: String, port: Int, timeoutMs: Int = 4_000): ProbeResult =
+        withContext(Dispatchers.IO) {
+            if (!hasLocalNetworkPermission()) {
+                return@withContext ProbeResult.Failure("ACCESS_LOCAL_NETWORK permission is not granted.")
+            }
+            val inspectionTrust = object : X509TrustManager {
+                override fun checkClientTrusted(chain: Array<out X509Certificate>?, authType: String?) = Unit
+                override fun checkServerTrusted(chain: Array<out X509Certificate>?, authType: String?) = Unit
+                override fun getAcceptedIssuers(): Array<X509Certificate> = emptyArray()
+            }
+            try {
+                val sslContext = SSLContext.getInstance("TLS")
+                sslContext.init(null, arrayOf(inspectionTrust), SecureRandom())
+                val socket = sslContext.socketFactory.createSocket() as SSLSocket
+                socket.use {
+                    it.soTimeout = timeoutMs
+                    it.connect(InetSocketAddress(host, port), timeoutMs)
+                    it.startHandshake()
+                    val session = it.session
+                    val certs = session.peerCertificates.filterIsInstance<X509Certificate>()
+                    val trustLine = if (certs.isEmpty()) {
+                        "System trust: not evaluated (no certificate)"
+                    } else {
+                        runCatching {
+                            val factory = TrustManagerFactory.getInstance(TrustManagerFactory.getDefaultAlgorithm())
+                            factory.init(null as KeyStore?)
+                            val manager = factory.trustManagers.filterIsInstance<X509TrustManager>().firstOrNull()
+                                ?: throw IllegalStateException("No system trust manager")
+                            manager.checkServerTrusted(certs.toTypedArray(), session.cipherSuite)
+                            "System trust: OK"
+                        }.getOrElse { error ->
+                            "System trust: NO (${error.message ?: error::class.simpleName})"
+                        }
+                    }
+                    val lines = mutableListOf(
+                        "Target: $host:$port",
+                        "Protocol: ${session.protocol}",
+                        "Cipher: ${session.cipherSuite}",
+                        trustLine,
+                    )
+                    certs.forEachIndexed { index, cert ->
+                        lines += TlsCertificateFormatter.format(cert, index + 1)
+                    }
+                    if (certs.isEmpty()) lines += "No peer certificate presented."
+                    ProbeResult.Success("TLS PROBE", lines)
+                }
+            } catch (error: Exception) {
+                ProbeResult.Failure("TLS probe failed: ${error.message ?: error::class.simpleName}")
+            }
+        }
+
+    suspend fun localSnapshot(): ProbeResult = withContext(Dispatchers.IO) {
+        val lines = mutableListOf<String>()
+        val connectivity = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+        try {
+            val active = connectivity?.activeNetwork
+            val capabilities = active?.let { connectivity.getNetworkCapabilities(it) }
+            val linkProperties = active?.let { connectivity.getLinkProperties(it) }
+            if (capabilities == null) {
+                lines += "Active network: none"
+            } else {
+                val transports = buildList {
+                    if (capabilities.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)) add("WIFI")
+                    if (capabilities.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR)) add("CELLULAR")
+                    if (capabilities.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET)) add("ETHERNET")
+                    if (capabilities.hasTransport(NetworkCapabilities.TRANSPORT_VPN)) add("VPN")
+                    if (capabilities.hasTransport(NetworkCapabilities.TRANSPORT_BLUETOOTH)) add("BLUETOOTH")
+                    if (capabilities.hasTransport(NetworkCapabilities.TRANSPORT_USB)) add("USB")
+                }.ifEmpty { listOf("UNKNOWN") }
+                val flags = buildList {
+                    if (capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)) add("INTERNET")
+                    if (capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)) add("VALIDATED")
+                    if (capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED)) add("NOT_METERED")
+                }
+                lines += "Active transports: ${transports.joinToString(", ")}"
+                lines += "Capabilities: ${flags.joinToString(", ").ifBlank { "none" }}"
+            }
+            if (linkProperties != null) {
+                lines += "Interface: ${linkProperties.interfaceName ?: "n/a"}"
+                val addresses = linkProperties.linkAddresses.joinToString(", ") { link ->
+                    val host = link.address.hostAddress ?: "?"
+                    "$host/${link.prefixLength}"
+                }
+                lines += "Addresses: ${addresses.ifBlank { "(none)" }}"
+                lines += "DNS: ${linkProperties.dnsServers.joinToString(", ") { it.hostAddress ?: "?" }.ifBlank { "(none)" }}"
+                lines += "Domains: ${linkProperties.domains?.ifBlank { "(none)" } ?: "(none)"}"
+                lines += "Proxy: ${linkProperties.httpProxy?.let { "${it.host}:${it.port}" } ?: "(none)"}"
+                lines += "Private DNS: ${linkProperties.privateDnsServerName ?: "(none)"}"
+            }
+        } catch (error: Exception) {
+            lines += "Connectivity snapshot unavailable: ${error.message ?: error::class.simpleName}"
+        }
+        try {
+            val interfaces = NetworkInterface.getNetworkInterfaces()?.toList().orEmpty()
+                .filter { it.isUp }
+                .sortedBy { it.name }
+            lines += "Up interfaces: ${interfaces.size}"
+            interfaces.forEach { iface ->
+                val addrs = iface.inetAddresses.toList().joinToString(", ") { address ->
+                    address.hostAddress ?: "?"
+                }
+                lines += "${iface.name}${if (iface.isLoopback) " (loopback)" else ""}: " +
+                    addrs.ifBlank { "(no addresses)" }
+            }
+        } catch (error: Exception) {
+            lines += "Interface enumeration failed: ${error.message ?: error::class.simpleName}"
+        }
+        ProbeResult.Success("LOCAL NETWORK SNAPSHOT", lines)
+    }
 
     suspend fun discoverMdns(
         serviceType: String = "_services._dns-sd._udp.",
