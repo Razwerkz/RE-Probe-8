@@ -52,7 +52,7 @@ fun parseToolArguments(text: String): Map<String, String> = runCatching {
 
 class AgentToolbox(
     val tools: List<AgentTool>,
-    val ledger: FindingLedger = FindingLedger(),
+    val workspace: EngagementWorkspace = EngagementWorkspace(),
 ) {
     val registry: ToolRegistry = ToolRegistry(tools.map { it.spec })
 
@@ -132,6 +132,27 @@ class AgentToolbox(
             ),
             DeviceToolTemplate(
                 spec = ProbeToolSpec(
+                    id = "net.http_probe",
+                    title = "HTTP/TLS evidence probe",
+                    description = "Fetch an in-scope http(s) URL without following redirects and report status, headers and TLS certificate details. Active tool: requires per-call approval.",
+                    risk = ToolRisk.ACTIVE,
+                    availability = ToolAvailability.AVAILABLE,
+                    requiredPermissions = listOf(DeclaredPermissions.ACCESS_LOCAL_NETWORK),
+                    inputHint = "host, optional port/scheme/path",
+                ),
+                schema = objectSchema(
+                    properties = mapOf(
+                        "host" to stringProp("Target host inside the approved scope"),
+                        "port" to intProp("Optional port; defaults to 443 for https or 80 for http"),
+                        "scheme" to stringProp("Optional http or https; defaults to https"),
+                        "path" to stringProp("Optional request path; defaults to /"),
+                    ),
+                    required = listOf("host"),
+                ),
+                targetArgument = "host",
+            ),
+            DeviceToolTemplate(
+                spec = ProbeToolSpec(
                     id = "ble.gatt",
                     title = "BLE GATT explorer",
                     description = "Read-only GATT service/characteristic discovery for a scoped Bluetooth address. Active tool: requires per-call approval.",
@@ -168,7 +189,7 @@ class AgentToolbox(
             ),
         )
 
-        fun forDevice(context: Context, ledger: FindingLedger = FindingLedger()): AgentToolbox {
+        fun forDevice(context: Context, workspace: EngagementWorkspace = EngagementWorkspace()): AgentToolbox {
             val appContext = context.applicationContext
             val networkEngine = NetworkProbeEngine(appContext)
             val bleEngine = BleProbeEngine(appContext)
@@ -233,6 +254,28 @@ class AgentToolbox(
                             }
                         }
                     },
+                    tool("net.http_probe") { args ->
+                        val host = args["host"].orEmpty().trim()
+                        val scheme = args["scheme"]?.trim()?.lowercase()?.ifBlank { "https" } ?: "https"
+                        val port = args["port"]?.trim()?.takeIf { it.isNotEmpty() }?.toIntOrNull()
+                        val path = args["path"]?.trim()?.takeIf { it.isNotEmpty() } ?: "/"
+                        when {
+                            host.isBlank() -> "Missing host."
+                            scheme != "http" && scheme != "https" -> "Scheme must be http or https."
+                            port != null && port !in 1..65535 -> "Invalid port; use 1..65535."
+                            else -> {
+                                val effectivePort = port ?: if (scheme == "https") 443 else 80
+                                val urlHost = if (host.contains(':') && !host.startsWith("[")) "[$host]" else host
+                                val urlPath = if (path.startsWith("/")) path else "/$path"
+                                val url = "$scheme://$urlHost:$effectivePort$urlPath"
+                                when (val result = networkEngine.probeHttpTls(url)) {
+                                    is NetworkProbeEngine.ProbeResult.Success ->
+                                        result.lines.joinToString("\n")
+                                    is NetworkProbeEngine.ProbeResult.Failure -> result.message
+                                }
+                            }
+                        }
+                    },
                     tool("ble.gatt") { args ->
                         val address = args["address"].orEmpty().trim()
                         if (address.isBlank()) {
@@ -245,7 +288,7 @@ class AgentToolbox(
                         }
                     },
                     tool(FINDING_RECORD_TOOL_ID) { args ->
-                        ledger.recordFinding(
+                        workspace.recordFinding(
                             title = args["title"].orEmpty(),
                             severityInput = args["severity"].orEmpty(),
                             severityRationale = args["severity_rationale"].orEmpty(),
@@ -262,7 +305,7 @@ class AgentToolbox(
                         )
                     },
                 ),
-                ledger = ledger,
+                workspace = workspace,
             )
         }
 

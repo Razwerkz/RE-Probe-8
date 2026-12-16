@@ -3,6 +3,7 @@ package com.redline.reprobe8.hacking
 import com.redline.reprobe8.agent.engagement.EngagementSession
 import com.redline.reprobe8.agent.engagement.EngagementStatus
 import com.redline.reprobe8.agent.engagement.ToolAuthorization
+import com.redline.reprobe8.agent.workspace.IntentStatus
 import com.redline.reprobe8.llm.ChatMessage
 import com.redline.reprobe8.llm.ChatRequest
 import com.redline.reprobe8.llm.ChatStreamEvent
@@ -54,6 +55,8 @@ class HackingAgent(
         if (tools.isEmpty()) return "No agent tools are available."
         val provider = client.providerInfo
         provider.toolRunBlockedReason?.let { return it }
+        val goal = toolbox.workspace.beginRun(objective)
+        onLog("GOAL ${goal.id} // ${goal.text.take(240)}")
         val modelId = provider.activeModelId
         val smallContext = provider.contextLimitTokens < 8192
         val maxToolResultChars = if (smallContext) {
@@ -133,44 +136,104 @@ class HackingAgent(
                     val unknown = "Unknown tool '${call.function.name}'."
                     onLog("TOOL ${call.function.name} // $unknown")
                     unknown
-                } else if (callIndex >= MAX_TOOL_CALLS_PER_ROUND) {
-                    val skipped = "Skipped: too many tool calls in one response."
-                    onLog("TOOL ${tool.spec.id} // $skipped")
-                    skipped
                 } else {
                     val args = parseToolArguments(call.function.arguments)
                     val target = tool.targetArgument?.let { args[it] }
-                    when (val authorization = session.authorizeTool(tool.spec, target)) {
-                        is ToolAuthorization.Denied -> {
-                            val denied = "Denied: ${authorization.reason}"
-                            onLog("TOOL ${tool.spec.id} // $denied")
-                            denied
-                        }
-
-                        is ToolAuthorization.Allowed -> executeTool(tool, args, onLog)
-
-                        is ToolAuthorization.NeedsApproval -> {
-                            val approved = requestApproval(
-                                AgentApprovalRequest(
-                                    tool = tool,
-                                    call = call,
-                                    arguments = args,
-                                    target = target,
-                                    scopeTargets = session.scope.targets,
-                                ),
+                    val tracked = tool.spec.id != FINDING_RECORD_TOOL_ID
+                    val intent = if (tracked) {
+                        toolbox.workspace.startIntent(
+                            goalId = goal.id,
+                            toolId = tool.spec.id,
+                            title = tool.spec.title,
+                            target = target,
+                            arguments = args,
+                        )
+                    } else {
+                        null
+                    }
+                    if (callIndex >= MAX_TOOL_CALLS_PER_ROUND) {
+                        intent?.let {
+                            toolbox.workspace.finishIntent(
+                                intentId = it.id,
+                                status = IntentStatus.SKIPPED,
+                                resultSummary = "Too many tool calls in one response.",
                             )
-                            if (!approved) {
-                                onLog("TOOL ${tool.spec.id} // rejected by operator")
-                                "Operator rejected this tool call."
-                            } else if (session.approveToolCall(tool.spec.id, target)) {
-                                when (session.authorizeTool(tool.spec, target)) {
-                                    is ToolAuthorization.Allowed -> executeTool(tool, args, onLog)
-                                    is ToolAuthorization.Denied -> "Approval could not be applied to this target."
-                                    is ToolAuthorization.NeedsApproval -> "Approval was not applied."
+                        }
+                        val skipped = "Skipped: too many tool calls in one response."
+                        onLog("TOOL ${tool.spec.id} // $skipped")
+                        skipped
+                    } else {
+                        when (val authorization = session.authorizeTool(tool.spec, target)) {
+                            is ToolAuthorization.Denied -> {
+                                val denied = "Denied: ${authorization.reason}"
+                                intent?.let {
+                                    toolbox.workspace.finishIntent(
+                                        intentId = it.id,
+                                        status = IntentStatus.DENIED,
+                                        resultSummary = denied,
+                                    )
                                 }
-                            } else {
-                                onLog("TOOL ${tool.spec.id} // approval could not be recorded")
-                                "Approval could not be recorded."
+                                onLog("TOOL ${tool.spec.id} // $denied")
+                                denied
+                            }
+
+                            is ToolAuthorization.Allowed -> executeTool(tool, args, onLog, intent?.id)
+
+                            is ToolAuthorization.NeedsApproval -> {
+                                val approved = requestApproval(
+                                    AgentApprovalRequest(
+                                        tool = tool,
+                                        call = call,
+                                        arguments = args,
+                                        target = target,
+                                        scopeTargets = session.scope.targets,
+                                    ),
+                                )
+                                if (!approved) {
+                                    intent?.let {
+                                        toolbox.workspace.finishIntent(
+                                            intentId = it.id,
+                                            status = IntentStatus.REJECTED,
+                                            resultSummary = "Operator rejected this tool call.",
+                                        )
+                                    }
+                                    onLog("TOOL ${tool.spec.id} // rejected by operator")
+                                    "Operator rejected this tool call."
+                                } else if (session.approveToolCall(tool.spec.id, target)) {
+                                    when (session.authorizeTool(tool.spec, target)) {
+                                        is ToolAuthorization.Allowed -> executeTool(tool, args, onLog, intent?.id)
+                                        is ToolAuthorization.Denied -> {
+                                            intent?.let {
+                                                toolbox.workspace.finishIntent(
+                                                    intentId = it.id,
+                                                    status = IntentStatus.DENIED,
+                                                    resultSummary = "Approval could not be applied to this target.",
+                                                )
+                                            }
+                                            "Approval could not be applied to this target."
+                                        }
+                                        is ToolAuthorization.NeedsApproval -> {
+                                            intent?.let {
+                                                toolbox.workspace.finishIntent(
+                                                    intentId = it.id,
+                                                    status = IntentStatus.REJECTED,
+                                                    resultSummary = "Approval was not applied.",
+                                                )
+                                            }
+                                            "Approval was not applied."
+                                        }
+                                    }
+                                } else {
+                                    intent?.let {
+                                        toolbox.workspace.finishIntent(
+                                            intentId = it.id,
+                                            status = IntentStatus.REJECTED,
+                                            resultSummary = "Approval could not be recorded.",
+                                        )
+                                    }
+                                    onLog("TOOL ${tool.spec.id} // approval could not be recorded")
+                                    "Approval could not be recorded."
+                                }
                             }
                         }
                     }
@@ -249,6 +312,7 @@ class HackingAgent(
         tool: AgentTool,
         args: Map<String, String>,
         onLog: (String) -> Unit,
+        intentId: String?,
     ): String {
         val argsSummary = args.entries.joinToString(", ") { "${it.key}=${it.value}" }.ifEmpty { "{}" }
         onLog("TOOL ${tool.spec.id} // $argsSummary")
@@ -259,8 +323,8 @@ class HackingAgent(
         } catch (error: Exception) {
             "Tool failed: ${error.message ?: error::class.simpleName}"
         }
-        if (tool.spec.id != FINDING_RECORD_TOOL_ID) {
-            toolbox.ledger.recordEvidence(tool.spec.id, args, result)
+        if (intentId != null && tool.spec.id != FINDING_RECORD_TOOL_ID) {
+            toolbox.workspace.recordToolResult(intentId, tool.spec.id, args, result)
         }
         val preview = result.lineSequence().firstOrNull()?.take(220) ?: "ok"
         onLog("RESULT ${tool.spec.id} // $preview")
@@ -272,6 +336,7 @@ class HackingAgent(
         append("Approved engagement scope targets: ")
         append(session.scope.targets.joinToString(", "))
         append(". Use the provided tools for facts instead of guessing. ")
+        append("Each tool call is tracked as an intent and its result becomes evidence and a fact. ")
         append("Use finding.record after collecting tool evidence to persist any evidence-backed finding. ")
         append("Only target hosts, addresses or devices within the approved scope. ")
         append("net.tcp_probe and ble.gatt are active tools and require explicit operator approval per call. ")

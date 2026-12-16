@@ -151,8 +151,14 @@ class HackingAgentTest {
         assertTrue(second.messages.any { message -> message.toolCalls.isNotEmpty() })
         assertTrue(logs.any { it.contains("ROUND 1") })
         assertTrue(logs.any { it.contains("RESULT selfdiag.snapshot // snapshot-ok") })
-        assertEquals(1, toolbox.ledger.evidenceSnapshot().size)
-        assertTrue(toolbox.ledger.evidenceSnapshot().single().summary.contains("snapshot-ok"))
+        assertEquals(1, toolbox.workspace.evidenceSnapshot().size)
+        assertTrue(toolbox.workspace.evidenceSnapshot().single().summary.contains("snapshot-ok"))
+        val snapshot = toolbox.workspace.snapshot()
+        assertEquals(1, snapshot.goals.size)
+        assertEquals(1, snapshot.intents.size)
+        assertEquals(1, snapshot.facts.size)
+        assertEquals("selfdiag.snapshot", snapshot.intents.single().toolId)
+        assertEquals("selfdiag.snapshot", snapshot.facts.single().toolId)
     }
 
     @Test

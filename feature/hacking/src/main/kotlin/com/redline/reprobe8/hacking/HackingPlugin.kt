@@ -11,7 +11,7 @@ class HackingPlugin(private val client: LlmClientApi) : ProbePlugin {
     override val mode: ProbeMode = ProbeMode.HACKING
     override val status: PluginStatus = PluginStatus.ACTIVE
     override val summary: String =
-        "Decepticon-derived Local Agent Kit: scoped engagement, human-approved local probe tools, Qwen3.5-4B or Gemini Nano tool calling and evidence-backed findings."
+        "Clean-room local agent workspace: Decepticon-derived skills, scoped approval, ARTEX-inspired goal/intent/fact coverage, local probe tools and evidence-backed findings."
     override val requiredPermissions: List<String> = listOf(
         DeclaredPermissions.INTERNET,
         DeclaredPermissions.USE_LOOPBACK_INTERFACE,
@@ -23,6 +23,6 @@ class HackingPlugin(private val client: LlmClientApi) : ProbePlugin {
 
     @Composable
     override fun Content(onSendToInference: (String) -> Unit) {
-        HackingScreen(client = client)
+        HackingScreen(client = client, onSendToInference = onSendToInference)
     }
 }

@@ -1,5 +1,7 @@
 package com.redline.reprobe8.hacking
 
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.Context
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
@@ -44,6 +46,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.redline.reprobe8.agent.engagement.EngagementScope
 import com.redline.reprobe8.agent.engagement.EngagementSession
 import com.redline.reprobe8.agent.engagement.EngagementStatus
+import com.redline.reprobe8.agent.engagement.ToolAuthorization
 import com.redline.reprobe8.agent.findings.Finding
 import com.redline.reprobe8.agent.findings.FindingSeverity
 import com.redline.reprobe8.agent.findings.FindingVerificationStatus
@@ -52,6 +55,10 @@ import com.redline.reprobe8.agent.skills.SkillCatalog
 import com.redline.reprobe8.agent.skills.SkillParser
 import com.redline.reprobe8.agent.tools.ProbeToolSpec
 import com.redline.reprobe8.agent.tools.ToolRisk
+import com.redline.reprobe8.agent.workspace.CoverageSummary
+import com.redline.reprobe8.agent.workspace.IntentStatus
+import com.redline.reprobe8.agent.workspace.WorkspaceReport
+import com.redline.reprobe8.agent.workspace.WorkspaceSnapshot
 import com.redline.reprobe8.llm.LlmClientApi
 import com.redline.reprobe8.llm.LlmProviderAvailability
 import com.redline.reprobe8.llm.toolRunBlockedReason
@@ -76,11 +83,15 @@ private val SKILL_ASSET_PATHS = listOf(
 )
 
 @Composable
-fun HackingScreen(client: LlmClientApi, modifier: Modifier = Modifier) {
+fun HackingScreen(
+    client: LlmClientApi,
+    modifier: Modifier = Modifier,
+    onSendToInference: (String) -> Unit = {},
+) {
     val context = LocalContext.current.applicationContext
     val catalog = remember(context) { loadSkillCatalog(context) }
-    val ledger = remember { FindingLedger() }
-    val toolbox = remember(context, ledger) { AgentToolbox.forDevice(context, ledger) }
+    val workspace = remember { EngagementWorkspace() }
+    val toolbox = remember(context, workspace) { AgentToolbox.forDevice(context, workspace) }
     val registry = toolbox.registry
     val providerInfo by remember(client) { client.providerInfoFlow() }.collectAsStateWithLifecycle(
         initialValue = client.providerInfo,
@@ -90,6 +101,8 @@ fun HackingScreen(client: LlmClientApi, modifier: Modifier = Modifier) {
 
     var showSkills by rememberSaveable { mutableStateOf(false) }
     var showTools by rememberSaveable { mutableStateOf(false) }
+    var showWorkspace by rememberSaveable { mutableStateOf(false) }
+    var showReport by rememberSaveable { mutableStateOf(false) }
 
     var targetInput by rememberSaveable { mutableStateOf("") }
     var authorizationRef by rememberSaveable { mutableStateOf("") }
@@ -103,9 +116,57 @@ fun HackingScreen(client: LlmClientApi, modifier: Modifier = Modifier) {
     var agentLogs by remember { mutableStateOf<List<String>>(emptyList()) }
     var agentResult by remember { mutableStateOf<String?>(null) }
     var agentError by remember { mutableStateOf<String?>(null) }
-    var findings by remember { mutableStateOf<List<Finding>>(emptyList()) }
+    var workspaceSnapshot by remember { mutableStateOf(WorkspaceSnapshot()) }
+    var retestMessage by remember { mutableStateOf<String?>(null) }
+    var pendingRetest by remember { mutableStateOf<RetestApproval?>(null) }
     var pendingApproval by remember { mutableStateOf<AgentApprovalRequest?>(null) }
     var approvalDeferred by remember { mutableStateOf<CompletableDeferred<Boolean>?>(null) }
+    val findings = workspaceSnapshot.findings
+    val coverage = workspace.coverage(session?.scope?.targets.orEmpty())
+    val report = remember(session, workspaceSnapshot) {
+        session?.let {
+            WorkspaceReport.renderMarkdown(
+                scopeTargets = it.scope.targets,
+                authorizationRef = it.scope.authorizationRef,
+                snapshot = workspaceSnapshot,
+            )
+        }
+    }
+
+    fun retestCandidate(finding: Finding): RetestApproval? {
+        val activeSession = session ?: return null
+        if ((sessionStatus ?: activeSession.status) != EngagementStatus.APPROVED) return null
+        val evidence = finding.evidence.lastOrNull {
+            it.toolId != null && it.toolId != FINDING_RECORD_TOOL_ID
+        } ?: return null
+        val tool = toolbox.find(evidence.toolId ?: return null) ?: return null
+        val target = tool.targetArgument?.let { evidence.arguments[it] }
+        return RetestApproval(finding = finding, tool = tool, arguments = evidence.arguments, target = target)
+    }
+
+    fun launchRetest(request: RetestApproval) {
+        if (agentRunning) return
+        val activeSession = session ?: return
+        val candidate = retestCandidate(request.finding) ?: return
+        agentRunning = true
+        retestMessage = "Retesting ${request.finding.id}…"
+        scope.launch {
+            val result = try {
+                candidate.tool.execute(candidate.arguments)
+            } catch (error: Exception) {
+                "Tool failed: ${error.message ?: error::class.simpleName}"
+            }
+            workspace.recordRetest(
+                findingId = request.finding.id,
+                toolId = candidate.tool.spec.id,
+                arguments = candidate.arguments,
+                result = result,
+            )
+            workspaceSnapshot = workspace.snapshot()
+            retestMessage = "Retest ${request.finding.id}: ${result.lineSequence().firstOrNull()?.take(180).orEmpty()}"
+            agentRunning = false
+        }
+    }
 
     Column(
         modifier = modifier
@@ -123,7 +184,7 @@ fun HackingScreen(client: LlmClientApi, modifier: Modifier = Modifier) {
                 )
                 Spacer(Modifier.height(3.dp))
                 Text(
-                    text = "Decepticon, phone-local",
+                    text = "Decepticon skills · clean-room workspace",
                     style = MaterialTheme.typography.titleMedium,
                     color = ReProbeColors.TextPrimary,
                 )
@@ -145,7 +206,7 @@ fun HackingScreen(client: LlmClientApi, modifier: Modifier = Modifier) {
         }
         Spacer(Modifier.height(8.dp))
         Text(
-            text = "Phone-local authorized tools. Tools run only inside an approved engagement; active tools pause for per-call approval.",
+            text = "Phone-local authorized workspace. The agent plans intents, runs approved tools, records facts, and captures evidence-backed findings.",
             style = MaterialTheme.typography.bodySmall,
             color = ReProbeColors.TextSecondary,
         )
@@ -269,8 +330,9 @@ fun HackingScreen(client: LlmClientApi, modifier: Modifier = Modifier) {
                                 agentError = null
                                 agentLogs = emptyList()
                                 agentResult = null
-                                ledger.clear()
-                                findings = emptyList()
+                                workspace.clear()
+                                workspaceSnapshot = workspace.snapshot()
+                                retestMessage = null
                             }
                         },
                         enabled = confirmed && !agentRunning,
@@ -305,8 +367,9 @@ fun HackingScreen(client: LlmClientApi, modifier: Modifier = Modifier) {
                             agentError = null
                             agentLogs = emptyList()
                             agentResult = null
-                            ledger.clear()
-                            findings = emptyList()
+                            workspace.clear()
+                            workspaceSnapshot = workspace.snapshot()
+                            retestMessage = null
                         },
                     )
                 }
@@ -314,7 +377,7 @@ fun HackingScreen(client: LlmClientApi, modifier: Modifier = Modifier) {
         }
 
         Spacer(Modifier.height(18.dp))
-        ProbeSectionTitle("2 · RUN AGENT", providerInfo.label.uppercase())
+        ProbeSectionTitle("2 · GOAL & AGENT", providerInfo.label.uppercase())
         Surface(
             modifier = Modifier.fillMaxWidth(),
             shape = RoundedCornerShape(8.dp),
@@ -338,7 +401,7 @@ fun HackingScreen(client: LlmClientApi, modifier: Modifier = Modifier) {
                     )
                 } else {
                     Text(
-                        text = "Up to 3 rounds. Active tools pause for approval. Out-of-scope targets are denied.",
+                        text = "The agent plans tool intents, executes them, and records facts and evidence. Up to 3 rounds; active tools pause for approval.",
                         style = MaterialTheme.typography.bodySmall,
                         color = ReProbeColors.TextSecondary,
                     )
@@ -360,7 +423,7 @@ fun HackingScreen(client: LlmClientApi, modifier: Modifier = Modifier) {
                         modifier = Modifier.fillMaxWidth(),
                         minLines = 2,
                         label = {
-                            Text("OBJECTIVE", style = MaterialTheme.typography.labelSmall)
+                            Text("GOAL", style = MaterialTheme.typography.labelSmall)
                         },
                     )
                     if (agentError != null) {
@@ -378,7 +441,7 @@ fun HackingScreen(client: LlmClientApi, modifier: Modifier = Modifier) {
                                 providerInfo.toolRunBlockedReason != null ->
                                     agentError = providerInfo.toolRunBlockedReason
 
-                                objective.isBlank() -> agentError = "Enter an objective."
+                                objective.isBlank() -> agentError = "Enter a goal."
                                 agentRunning -> Unit
                                 else -> {
                                     agentRunning = true
@@ -409,7 +472,7 @@ fun HackingScreen(client: LlmClientApi, modifier: Modifier = Modifier) {
                                         } catch (error: Exception) {
                                             agentError = "Agent failed: ${error.message ?: error::class.simpleName}"
                                         } finally {
-                                            findings = ledger.snapshot()
+                                            workspaceSnapshot = workspace.snapshot()
                                             agentRunning = false
                                         }
                                     }
@@ -480,7 +543,105 @@ fun HackingScreen(client: LlmClientApi, modifier: Modifier = Modifier) {
         }
 
         Spacer(Modifier.height(18.dp))
+        ProbeSectionTitle(
+            "WORKSPACE",
+            "${workspaceSnapshot.intents.size} INTENTS · ${workspaceSnapshot.facts.size} FACTS",
+        )
+        Surface(
+            modifier = Modifier.fillMaxWidth(),
+            shape = RoundedCornerShape(8.dp),
+            color = ReProbeColors.Steel,
+            border = BorderStroke(1.dp, ReProbeColors.Border),
+        ) {
+            Column(modifier = Modifier.padding(12.dp)) {
+                if (coverage.targets.isEmpty()) {
+                    Text(
+                        text = "Create an engagement to define coverage targets.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = ReProbeColors.TextSecondary,
+                    )
+                } else {
+                    Text(
+                        text = "COVERAGE · ${coverage.testedTargets}/${coverage.totalTargets} TARGETS TESTED (${coverage.percent}%)",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = ReProbeColors.Crimson,
+                    )
+                    Spacer(Modifier.height(6.dp))
+                    coverage.targets.forEach { row ->
+                        Row(
+                            modifier = Modifier.fillMaxWidth().padding(vertical = 2.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = row.target,
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = ReProbeColors.TextPrimary,
+                                )
+                                Text(
+                                    text = "${row.intentCount} intents · ${row.factCount} facts · ${row.findingCount} findings",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = ReProbeColors.TextSecondary,
+                                )
+                            }
+                            ProbeStatusPill(
+                                text = if (row.tested) "TESTED" else "UNTESTED",
+                                color = if (row.tested) ReProbeColors.Online else ReProbeColors.TextSecondary,
+                            )
+                        }
+                    }
+                }
+                if (workspaceSnapshot.goals.isEmpty() && session != null) {
+                    Spacer(Modifier.height(4.dp))
+                    Text(
+                        text = "Run a goal in step 2 to populate intents, facts and coverage.",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = ReProbeColors.TextSecondary,
+                    )
+                }
+                Spacer(Modifier.height(8.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Button(
+                        onClick = { showWorkspace = true },
+                        modifier = Modifier.weight(1f),
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 8.dp),
+                    ) {
+                        Text(
+                            text = "VIEW WORKSPACE",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = Color.White,
+                        )
+                    }
+                    Button(
+                        onClick = { showReport = true },
+                        enabled = report != null,
+                        modifier = Modifier.weight(1f),
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 8.dp),
+                    ) {
+                        Text(
+                            text = "VIEW REPORT",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = Color.White,
+                        )
+                    }
+                }
+            }
+        }
+
+        Spacer(Modifier.height(18.dp))
         ProbeSectionTitle("FINDINGS", "${findings.size} RECORDED")
+        retestMessage?.let { message ->
+            Spacer(Modifier.height(4.dp))
+            Text(
+                text = message,
+                style = MaterialTheme.typography.labelSmall,
+                color = ReProbeColors.TextSecondary,
+            )
+            Spacer(Modifier.height(6.dp))
+        }
         if (findings.isEmpty()) {
             Surface(
                 modifier = Modifier.fillMaxWidth(),
@@ -504,14 +665,29 @@ fun HackingScreen(client: LlmClientApi, modifier: Modifier = Modifier) {
             }
         } else {
             findings.forEach { finding ->
-                FindingCard(finding)
+                val candidate = retestCandidate(finding)
+                FindingCard(
+                    finding = finding,
+                    onRetest = candidate?.let { request ->
+                        {
+                            val activeSession = session
+                            if (activeSession != null) {
+                                when (val authorization = activeSession.authorizeTool(request.tool.spec, request.target)) {
+                                    is ToolAuthorization.Allowed -> launchRetest(request)
+                                    is ToolAuthorization.NeedsApproval -> pendingRetest = request
+                                    is ToolAuthorization.Denied -> retestMessage = "Retest denied: ${authorization.reason}"
+                                }
+                            }
+                        }
+                    },
+                )
                 Spacer(Modifier.height(8.dp))
             }
         }
 
         Spacer(Modifier.height(14.dp))
         Text(
-            text = "Skills derived from BitterSecurity/Decepticon (Apache-2.0, commit 76849b1). No Decepticon runtime or Docker stack is bundled.",
+            text = "Skills derived from BitterSecurity/Decepticon (Apache-2.0, commit 76849b1). Clean-room workflow inspired by public ARTEX concepts (AGPL-3.0; no ARTEX code or assets bundled). No Docker or Decepticon runtime is bundled.",
             style = MaterialTheme.typography.labelSmall,
             color = ReProbeColors.TextSecondary,
         )
@@ -523,6 +699,94 @@ fun HackingScreen(client: LlmClientApi, modifier: Modifier = Modifier) {
 
     if (showTools) {
         ToolsBrowserDialog(tools = registry.all(), onDismiss = { showTools = false })
+    }
+
+    if (showWorkspace) {
+        WorkspaceDialog(
+            snapshot = workspaceSnapshot,
+            coverage = coverage,
+            onDismiss = { showWorkspace = false },
+        )
+    }
+
+    if (showReport) {
+        report?.let { reportText ->
+            ReportDialog(
+                report = reportText,
+                onDismiss = { showReport = false },
+                onSendToInference = {
+                    onSendToInference(reportText)
+                    showReport = false
+                },
+            )
+        }
+    }
+
+    pendingRetest?.let { request ->
+        AlertDialog(
+            onDismissRequest = { pendingRetest = null },
+            title = {
+                Text(
+                    text = "APPROVE RETEST",
+                    style = MaterialTheme.typography.titleMedium,
+                )
+            },
+            text = {
+                Column {
+                    Text(
+                        text = "${request.finding.id} · ${request.finding.title}",
+                        style = MaterialTheme.typography.labelLarge,
+                        color = ReProbeColors.TextPrimary,
+                    )
+                    Spacer(Modifier.height(4.dp))
+                    Text(
+                        text = "Tool: ${request.tool.spec.title} (${request.tool.spec.id})",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = ReProbeColors.TextSecondary,
+                    )
+                    Text(
+                        text = "Target: ${request.target ?: "(none)"}",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = ReProbeColors.TextSecondary,
+                    )
+                    Spacer(Modifier.height(4.dp))
+                    Text(
+                        text = "Arguments: ${request.arguments.entries.joinToString(", ") { "${it.key}=${it.value}" }.ifEmpty { "{}" }}",
+                        style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
+                        color = ReProbeColors.TextSecondary,
+                    )
+                    Spacer(Modifier.height(6.dp))
+                    Text(
+                        text = "This runs one approved retest and appends the result as evidence.",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = ReProbeColors.TextSecondary,
+                    )
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        val activeSession = session
+                        pendingRetest = null
+                        val approved = activeSession != null &&
+                            activeSession.approveToolCall(request.tool.spec.id, request.target) &&
+                            activeSession.authorizeTool(request.tool.spec, request.target) is ToolAuthorization.Allowed
+                        if (approved) {
+                            launchRetest(request)
+                        } else {
+                            retestMessage = "Retest approval could not be recorded."
+                        }
+                    },
+                ) {
+                    Text("APPROVE ONCE", style = MaterialTheme.typography.labelSmall)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { pendingRetest = null }) {
+                    Text("CANCEL", style = MaterialTheme.typography.labelSmall)
+                }
+            },
+        )
     }
 
     pendingApproval?.let { request ->
@@ -627,6 +891,196 @@ private fun ToolsBrowserDialog(
             }
         },
         confirmButton = {
+            TextButton(onClick = onDismiss) {
+                Text("CLOSE", style = MaterialTheme.typography.labelSmall)
+            }
+        },
+    )
+}
+
+private data class RetestApproval(
+    val finding: Finding,
+    val tool: AgentTool,
+    val arguments: Map<String, String>,
+    val target: String?,
+)
+
+@Composable
+private fun WorkspaceDialog(
+    snapshot: WorkspaceSnapshot,
+    coverage: CoverageSummary,
+    onDismiss: () -> Unit,
+) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = {
+            Text(
+                text = "WORKSPACE · ${snapshot.intents.size} INTENTS · ${snapshot.facts.size} FACTS",
+                style = MaterialTheme.typography.titleMedium,
+            )
+        },
+        text = {
+            Column(
+                modifier = Modifier
+                    .heightIn(max = 520.dp)
+                    .verticalScroll(rememberScrollState()),
+            ) {
+                Text(
+                    text = "COVERAGE · ${coverage.testedTargets}/${coverage.totalTargets} TARGETS TESTED",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = ReProbeColors.Crimson,
+                )
+                if (coverage.targets.isEmpty()) {
+                    Text(
+                        text = "No scope targets.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = ReProbeColors.TextSecondary,
+                    )
+                } else {
+                    coverage.targets.forEach { row ->
+                        Text(
+                            text = "${row.target} · ${if (row.tested) "TESTED" else "UNTESTED"} · ${row.intentCount} intents · ${row.factCount} facts",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = ReProbeColors.TextSecondary,
+                        )
+                    }
+                }
+                Spacer(Modifier.height(10.dp))
+                Text(
+                    text = "GOALS (${snapshot.goals.size})",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = ReProbeColors.Crimson,
+                )
+                if (snapshot.goals.isEmpty()) {
+                    Text(
+                        text = "No goals recorded.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = ReProbeColors.TextSecondary,
+                    )
+                } else {
+                    snapshot.goals.forEach { goal ->
+                        Text(
+                            text = "${goal.id}: ${goal.text}",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = ReProbeColors.TextPrimary,
+                        )
+                    }
+                }
+                Spacer(Modifier.height(10.dp))
+                Text(
+                    text = "INTENTS (${snapshot.intents.size})",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = ReProbeColors.Crimson,
+                )
+                if (snapshot.intents.isEmpty()) {
+                    Text(
+                        text = "No intents recorded.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = ReProbeColors.TextSecondary,
+                    )
+                } else {
+                    snapshot.intents.forEach { intent ->
+                        val target = intent.target?.let { " @ $it" }.orEmpty()
+                        Text(
+                            text = "${intent.id} · ${intent.status} · ${intent.toolId}$target",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = ReProbeColors.TextPrimary,
+                        )
+                        intent.resultSummary?.let { summary ->
+                            Text(
+                                text = "  $summary",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = ReProbeColors.TextSecondary,
+                            )
+                        }
+                    }
+                }
+                Spacer(Modifier.height(10.dp))
+                Text(
+                    text = "FACTS (${snapshot.facts.size})",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = ReProbeColors.Crimson,
+                )
+                if (snapshot.facts.isEmpty()) {
+                    Text(
+                        text = "No facts recorded.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = ReProbeColors.TextSecondary,
+                    )
+                } else {
+                    snapshot.facts.forEach { fact ->
+                        val evidence = fact.evidenceId?.let { " ($it)" }.orEmpty()
+                        Text(
+                            text = "${fact.id}: ${fact.summary}$evidence",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = ReProbeColors.TextSecondary,
+                        )
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = onDismiss) {
+                Text("CLOSE", style = MaterialTheme.typography.labelSmall)
+            }
+        },
+    )
+}
+
+@Composable
+private fun ReportDialog(
+    report: String,
+    onDismiss: () -> Unit,
+    onSendToInference: () -> Unit,
+) {
+    val context = LocalContext.current
+    var copied by remember { mutableStateOf(false) }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = {
+            Text(text = "ENGAGEMENT REPORT", style = MaterialTheme.typography.titleMedium)
+        },
+        text = {
+            Column(
+                modifier = Modifier
+                    .heightIn(max = 520.dp)
+                    .verticalScroll(rememberScrollState()),
+            ) {
+                Text(
+                    text = report,
+                    style = MaterialTheme.typography.labelSmall.copy(
+                        fontFamily = FontFamily.Monospace,
+                        lineHeight = 16.sp,
+                    ),
+                    color = ReProbeColors.TextSecondary,
+                )
+            }
+        },
+        confirmButton = {
+            Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                TextButton(
+                    onClick = {
+                        val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                        clipboard?.setPrimaryClip(ClipData.newPlainText("RE Probe 8 engagement report", report))
+                        copied = true
+                    },
+                ) {
+                    Text(
+                        text = if (copied) "COPIED" else "COPY",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = ReProbeColors.Crimson,
+                    )
+                }
+                TextButton(onClick = onSendToInference) {
+                    Text(
+                        text = "SEND TO INFERENCE",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = ReProbeColors.Crimson,
+                    )
+                }
+            }
+        },
+        dismissButton = {
             TextButton(onClick = onDismiss) {
                 Text("CLOSE", style = MaterialTheme.typography.labelSmall)
             }
@@ -818,7 +1272,10 @@ private fun ToolRow(tool: ProbeToolSpec) {
 }
 
 @Composable
-private fun FindingCard(finding: Finding) {
+private fun FindingCard(
+    finding: Finding,
+    onRetest: (() -> Unit)? = null,
+) {
     val severityColor = when (finding.severity) {
         FindingSeverity.CRITICAL, FindingSeverity.HIGH -> ReProbeColors.Danger
         FindingSeverity.MEDIUM -> ReProbeColors.Warning
@@ -878,6 +1335,16 @@ private fun FindingCard(finding: Finding) {
                             lineHeight = 16.sp,
                         ),
                         color = ReProbeColors.TextSecondary,
+                    )
+                }
+            }
+            if (onRetest != null) {
+                Spacer(Modifier.height(4.dp))
+                TextButton(onClick = onRetest) {
+                    Text(
+                        text = "RETEST",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = ReProbeColors.Crimson,
                     )
                 }
             }

@@ -29,6 +29,9 @@ data class EvidenceRecord(
     val id: String,
     val summary: String,
     val artifactPath: String? = null,
+    val toolId: String? = null,
+    val target: String? = null,
+    val arguments: Map<String, String> = emptyMap(),
 )
 
 @Serializable
