@@ -26,6 +26,11 @@
     <uses-feature android:name="android.hardware.location" android:required="false" />
     <uses-feature android:name="android.hardware.location.gps" android:required="false" />
 
+    <queries>
+        <package android:name="com.google.ar.core" />
+        <package android:name="com.google.android.aicore" />
+    </queries>
+
     <application
         android:allowBackup="true"
         android:label="RE Probe 8"

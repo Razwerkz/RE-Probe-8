@@ -29,7 +29,9 @@ android {
 dependencies {
     implementation(project(":core:plugin-api"))
     implementation(project(":core:diagnostics"))
+    implementation(project(":feature:network"))
 
+    implementation(libs.androidx.activity.compose)
     implementation(libs.androidx.lifecycle.runtime.compose)
     implementation(libs.androidx.lifecycle.viewmodel.compose)
     implementation(libs.kotlinx.coroutines.android)

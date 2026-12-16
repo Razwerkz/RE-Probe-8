@@ -158,4 +158,70 @@ class HostTelemetryCollectorTest {
         assertEquals(99L, telemetry.collectedAtEpochMs)
         assertEquals(listOf("memory"), telemetry.degradedSources)
     }
+
+    @Test
+    fun `permission guidance identifies modes and permission type`() {
+        val camera = permissionGuidance(DeclaredPermissions.CAMERA)
+        assertTrue(camera.runtime)
+        assertTrue(camera.purpose.contains("Camera"))
+
+        val internet = permissionGuidance(DeclaredPermissions.INTERNET)
+        assertFalse(internet.runtime)
+        assertTrue(internet.purpose.contains("Inference"))
+
+        val local = permissionGuidance(DeclaredPermissions.ACCESS_LOCAL_NETWORK)
+        assertTrue(local.runtime)
+        assertTrue(local.purpose.contains("Network"))
+    }
+
+    @Test
+    fun `extended diagnostics are included in report metrics findings and notes`() {
+        val readiness = listOf(
+            ReadinessCheck("Camera", CheckStatus.OK, "ready"),
+            ReadinessCheck("Bluetooth", CheckStatus.WARN, "Bluetooth is turned off"),
+        )
+        val telemetry = HostTelemetry(
+            batteryVoltageMv = 4000,
+            batteryCurrentUa = -100,
+            batteryTempC = 30.0,
+            chargingState = "DISCHARGING",
+            powerSource = "BATTERY",
+            totalRamBytes = 8L * 1024 * 1024 * 1024,
+            availableRamBytes = 4L * 1024 * 1024 * 1024,
+            thermalStatus = "LIGHT",
+            permissions = emptyList(),
+            collectedAtEpochMs = 77L,
+            lowMemory = true,
+            memoryThresholdBytes = 512L * 1024 * 1024,
+            storageFreeBytes = 10L * 1024 * 1024 * 1024,
+            storageTotalBytes = 64L * 1024 * 1024 * 1024,
+            appHeapUsedBytes = 128L * 1024 * 1024,
+            appHeapLimitBytes = 512L * 1024 * 1024,
+            thermalHeadroom = 0.4f,
+            deviceModel = "Google Pixel",
+            androidVersion = "17",
+            sdkInt = 37,
+            securityPatch = "2026-12-01",
+            supportedAbis = "arm64-v8a",
+            displaySummary = "1080x2364 @ 420dpi",
+            uptimeMs = 3_661_000L,
+            connectivityLines = listOf("Active transports: WIFI", "DNS: 192.168.1.1"),
+            readiness = readiness,
+        )
+
+        val report = buildSelfDiagReport(telemetry)
+
+        assertEquals("true", report.metrics["memory.low"])
+        assertEquals("512", report.metrics["memory.threshold_mb"])
+        assertEquals("10240", report.metrics["storage.free_mb"])
+        assertEquals("65536", report.metrics["storage.total_mb"])
+        assertEquals("128", report.metrics["app.heap_used_mb"])
+        assertEquals("0.40", report.metrics["power.thermal_headroom"])
+        assertEquals("Google Pixel", report.metrics["device.model"])
+        assertEquals("37", report.metrics["device.sdk"])
+        assertTrue(report.findings.any { it.contains("Low-memory flag") })
+        assertTrue(report.findings.any { it.contains("Readiness checks: 1 OK, 1 WARN, 0 FAIL") })
+        assertTrue(report.findings.any { it.contains("Bluetooth: Bluetooth is turned off") })
+        assertTrue(report.notes.any { it.contains("Network: Active transports: WIFI") })
+    }
 }

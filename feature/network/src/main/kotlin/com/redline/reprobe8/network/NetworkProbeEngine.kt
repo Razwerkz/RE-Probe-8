@@ -247,7 +247,7 @@ class NetworkProbeEngine(private val context: Context) {
             }
         }
 
-    suspend fun localSnapshot(): ProbeResult = withContext(Dispatchers.IO) {
+    fun localSnapshotNow(): ProbeResult {
         val lines = mutableListOf<String>()
         val connectivity = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
         try {
@@ -303,8 +303,10 @@ class NetworkProbeEngine(private val context: Context) {
         } catch (error: Exception) {
             lines += "Interface enumeration failed: ${error.message ?: error::class.simpleName}"
         }
-        ProbeResult.Success("LOCAL NETWORK SNAPSHOT", lines)
+        return ProbeResult.Success("LOCAL NETWORK SNAPSHOT", lines)
     }
+
+    suspend fun localSnapshot(): ProbeResult = withContext(Dispatchers.IO) { localSnapshotNow() }
 
     suspend fun discoverMdns(
         serviceType: String = "_services._dns-sd._udp.",

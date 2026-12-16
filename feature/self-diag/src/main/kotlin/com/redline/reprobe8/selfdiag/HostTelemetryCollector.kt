@@ -8,6 +8,7 @@ import android.content.pm.PackageManager
 import android.os.BatteryManager
 import android.os.PowerManager
 import com.redline.reprobe8.diagnostics.ProbeReport
+import com.redline.reprobe8.network.NetworkProbeEngine
 import com.redline.reprobe8.plugin.DeclaredPermissions
 import com.redline.reprobe8.plugin.ProbeMode
 import java.util.Locale
@@ -29,6 +30,22 @@ data class HostTelemetry(
     val permissions: List<PermissionAudit>,
     val collectedAtEpochMs: Long,
     val degradedSources: List<String> = emptyList(),
+    val lowMemory: Boolean = false,
+    val memoryThresholdBytes: Long = 0L,
+    val storageFreeBytes: Long = 0L,
+    val storageTotalBytes: Long = 0L,
+    val appHeapUsedBytes: Long = 0L,
+    val appHeapLimitBytes: Long = 0L,
+    val thermalHeadroom: Float? = null,
+    val deviceModel: String = "UNKNOWN",
+    val androidVersion: String = "UNKNOWN",
+    val sdkInt: Int = 0,
+    val securityPatch: String = "UNKNOWN",
+    val supportedAbis: String = "UNKNOWN",
+    val displaySummary: String = "UNKNOWN",
+    val uptimeMs: Long = 0L,
+    val connectivityLines: List<String> = emptyList(),
+    val readiness: List<ReadinessCheck> = emptyList(),
 )
 
 fun shortPermissionLabel(permission: String): String = permission.substringAfterLast('.')
@@ -45,7 +62,31 @@ fun buildSelfDiagReport(telemetry: HostTelemetry): ProbeReport {
     metrics["battery.power_source"] = telemetry.powerSource
     metrics["memory.total_mb"] = totalMb.toString()
     metrics["memory.available_mb"] = availableMb.toString()
+    metrics["memory.low"] = telemetry.lowMemory.toString()
+    if (telemetry.memoryThresholdBytes > 0L) {
+        metrics["memory.threshold_mb"] = (telemetry.memoryThresholdBytes / BYTES_PER_MB).toString()
+    }
+    if (telemetry.storageTotalBytes > 0L) {
+        metrics["storage.free_mb"] = (telemetry.storageFreeBytes / BYTES_PER_MB).toString()
+        metrics["storage.total_mb"] = (telemetry.storageTotalBytes / BYTES_PER_MB).toString()
+    }
+    if (telemetry.appHeapLimitBytes > 0L) {
+        metrics["app.heap_used_mb"] = (telemetry.appHeapUsedBytes / BYTES_PER_MB).toString()
+        metrics["app.heap_limit_mb"] = (telemetry.appHeapLimitBytes / BYTES_PER_MB).toString()
+    }
     metrics["power.thermal_status"] = telemetry.thermalStatus
+    telemetry.thermalHeadroom?.let {
+        metrics["power.thermal_headroom"] = String.format(Locale.US, "%.2f", it)
+    }
+    if (telemetry.sdkInt > 0) {
+        metrics["device.model"] = telemetry.deviceModel
+        metrics["device.android"] = telemetry.androidVersion
+        metrics["device.sdk"] = telemetry.sdkInt.toString()
+        metrics["device.security_patch"] = telemetry.securityPatch
+        metrics["device.abis"] = telemetry.supportedAbis
+        metrics["device.display"] = telemetry.displaySummary
+        metrics["device.uptime_ms"] = telemetry.uptimeMs.toString()
+    }
 
     val permissions = LinkedHashMap<String, String>()
     telemetry.permissions.forEach { audit ->
@@ -61,6 +102,20 @@ fun buildSelfDiagReport(telemetry: HostTelemetry): ProbeReport {
         } else {
             add("Denied permissions: ${denied.joinToString(", ") { shortPermissionLabel(it.permission) }}")
         }
+        if (telemetry.lowMemory) add("Low-memory flag is set")
+        if (telemetry.storageTotalBytes > 0L) {
+            val freeMb = telemetry.storageFreeBytes / BYTES_PER_MB
+            add("Storage free $freeMb MB")
+        }
+        if (telemetry.readiness.isNotEmpty()) {
+            val ok = telemetry.readiness.count { it.status == CheckStatus.OK }
+            val warn = telemetry.readiness.count { it.status == CheckStatus.WARN }
+            val fail = telemetry.readiness.count { it.status == CheckStatus.FAIL }
+            add("Readiness checks: $ok OK, $warn WARN, $fail FAIL")
+            telemetry.readiness.filter { it.status != CheckStatus.OK }.forEach { check ->
+                add("${check.name}: ${check.detail}")
+            }
+        }
     }
 
     val voltageText = telemetry.batteryVoltageMv?.let { "$it mV" } ?: "voltage n/a"
@@ -71,6 +126,9 @@ fun buildSelfDiagReport(telemetry: HostTelemetry): ProbeReport {
         add("Collected on-device by Self-Diagnosis readiness screen")
         if (telemetry.degradedSources.isNotEmpty()) {
             add("Degraded telemetry sources: ${telemetry.degradedSources.joinToString(", ")}")
+        }
+        telemetry.connectivityLines.take(20).forEach { line ->
+            add("Network: $line")
         }
     }
 
@@ -98,6 +156,8 @@ internal data class BatterySnapshot(
 internal data class MemorySnapshot(
     val totalBytes: Long,
     val availableBytes: Long,
+    val lowMemory: Boolean = false,
+    val thresholdBytes: Long = 0L,
 )
 
 /**
@@ -144,27 +204,80 @@ internal fun collectHostTelemetrySafely(
         permissions = permissions,
         collectedAtEpochMs = now(),
         degradedSources = degraded,
+        lowMemory = memory.lowMemory,
+        memoryThresholdBytes = memory.thresholdBytes,
     )
 }
 
 class HostTelemetryCollector(private val context: Context) {
 
-    fun collect(): HostTelemetry = collectHostTelemetrySafely(
-        collectBattery = { collectBattery() },
-        collectMemory = { collectMemory() },
-        collectThermal = {
+    fun collect(): HostTelemetry {
+        val base = collectHostTelemetrySafely(
+            collectBattery = { collectBattery() },
+            collectMemory = { collectMemory() },
+            collectThermal = {
+                val powerManager = context.getSystemService(Context.POWER_SERVICE) as? PowerManager
+                thermalStatusLabel(powerManager?.currentThermalStatus ?: PowerManager.THERMAL_STATUS_NONE)
+            },
+            collectPermissions = {
+                DeclaredPermissions.ALL.map { permission ->
+                    val granted = runCatching {
+                        context.checkSelfPermission(permission) == PackageManager.PERMISSION_GRANTED
+                    }.getOrDefault(false)
+                    PermissionAudit(permission = permission, granted = granted)
+                }
+            },
+        )
+        val degraded = base.degradedSources.toMutableList()
+        val storage = runCatching { collectStorageSnapshot(context) }.getOrElse {
+            degraded += "storage"
+            StorageSnapshot(0L, 0L)
+        }
+        val runtime = Runtime.getRuntime()
+        val heapUsed = runtime.totalMemory() - runtime.freeMemory()
+        val heapLimit = runtime.maxMemory()
+        val thermalHeadroom = runCatching {
             val powerManager = context.getSystemService(Context.POWER_SERVICE) as? PowerManager
-            thermalStatusLabel(powerManager?.currentThermalStatus ?: PowerManager.THERMAL_STATUS_NONE)
-        },
-        collectPermissions = {
-            DeclaredPermissions.ALL.map { permission ->
-                val granted = runCatching {
-                    context.checkSelfPermission(permission) == PackageManager.PERMISSION_GRANTED
-                }.getOrDefault(false)
-                PermissionAudit(permission = permission, granted = granted)
+            powerManager?.getThermalHeadroom(10)?.takeIf { it.isFinite() && it >= 0f }
+        }.getOrElse {
+            degraded += "thermal_headroom"
+            null
+        }
+        val device = runCatching { collectDeviceSnapshot(context) }.getOrElse {
+            degraded += "device"
+            DeviceSnapshot()
+        }
+        val connectivity = runCatching {
+            when (val result = NetworkProbeEngine(context).localSnapshotNow()) {
+                is NetworkProbeEngine.ProbeResult.Success -> result.lines
+                is NetworkProbeEngine.ProbeResult.Failure -> listOf(result.message)
             }
-        },
-    )
+        }.getOrElse {
+            degraded += "connectivity"
+            listOf("Connectivity snapshot unavailable: ${it.message ?: it::class.simpleName}")
+        }
+        val readiness = runCatching { SelfDiagChecks(context).collect() }.getOrElse {
+            degraded += "readiness"
+            emptyList()
+        }
+        return base.copy(
+            storageFreeBytes = storage.freeBytes,
+            storageTotalBytes = storage.totalBytes,
+            appHeapUsedBytes = heapUsed,
+            appHeapLimitBytes = heapLimit,
+            thermalHeadroom = thermalHeadroom,
+            deviceModel = device.model,
+            androidVersion = device.androidVersion,
+            sdkInt = device.sdkInt,
+            securityPatch = device.securityPatch,
+            supportedAbis = device.abis,
+            displaySummary = device.displaySummary,
+            uptimeMs = device.uptimeMs,
+            connectivityLines = connectivity,
+            readiness = readiness,
+            degradedSources = degraded.distinct(),
+        )
+    }
 
     private fun collectBattery(): BatterySnapshot {
         val intent = runCatching {
@@ -208,7 +321,12 @@ class HostTelemetryCollector(private val context: Context) {
         val activityManager = context.getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager
         val info = ActivityManager.MemoryInfo()
         activityManager?.getMemoryInfo(info)
-        return MemorySnapshot(totalBytes = info.totalMem, availableBytes = info.availMem)
+        return MemorySnapshot(
+            totalBytes = info.totalMem,
+            availableBytes = info.availMem,
+            lowMemory = info.lowMemory,
+            thresholdBytes = info.threshold,
+        )
     }
 
     companion object {
