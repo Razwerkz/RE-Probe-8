@@ -5,6 +5,7 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -88,6 +89,7 @@ fun HackingScreen(client: LlmClientApi, modifier: Modifier = Modifier) {
     val scope = rememberCoroutineScope()
 
     var showSkills by rememberSaveable { mutableStateOf(false) }
+    var showTools by rememberSaveable { mutableStateOf(false) }
 
     var targetInput by rememberSaveable { mutableStateOf("") }
     var authorizationRef by rememberSaveable { mutableStateOf("") }
@@ -148,15 +150,32 @@ fun HackingScreen(client: LlmClientApi, modifier: Modifier = Modifier) {
             color = ReProbeColors.TextSecondary,
         )
         Spacer(Modifier.height(10.dp))
-        Button(
-            onClick = { showSkills = true },
-            contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            Text(
-                text = "BROWSE SKILLS · ${catalog.all().size} OFFLINE PLAYBOOKS",
-                style = MaterialTheme.typography.labelSmall,
-                color = Color.White,
-            )
+            Button(
+                onClick = { showSkills = true },
+                modifier = Modifier.weight(1f),
+                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 8.dp),
+            ) {
+                Text(
+                    text = "BROWSE SKILLS · ${catalog.all().size}",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = Color.White,
+                )
+            }
+            Button(
+                onClick = { showTools = true },
+                modifier = Modifier.weight(1f),
+                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 8.dp),
+            ) {
+                Text(
+                    text = "BROWSE TOOLS · ${registry.all().size}",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = Color.White,
+                )
+            }
         }
 
         Spacer(Modifier.height(18.dp))
@@ -201,6 +220,12 @@ fun HackingScreen(client: LlmClientApi, modifier: Modifier = Modifier) {
                         enabled = !agentRunning,
                         label = {
                             Text("AUTHORIZATION REFERENCE", style = MaterialTheme.typography.labelSmall)
+                        },
+                        supportingText = {
+                            Text(
+                                text = "Ticket, RoE, contract, or written approval reference.",
+                                style = MaterialTheme.typography.labelSmall,
+                            )
                         },
                     )
                     Spacer(Modifier.height(8.dp))
@@ -455,19 +480,6 @@ fun HackingScreen(client: LlmClientApi, modifier: Modifier = Modifier) {
         }
 
         Spacer(Modifier.height(18.dp))
-        ProbeSectionTitle("TOOLS", "${registry.all().size} LIVE IN CONTRACT")
-        Text(
-            text = "Live tools execute only inside an approved engagement. ACTIVE tools need a single-use per-call approval; out-of-scope targets are denied. Raw USB endpoint workbench and reverse-engineering binary teardown stay manual-only and are never exposed to the agent.",
-            style = MaterialTheme.typography.bodySmall,
-            color = ReProbeColors.TextSecondary,
-        )
-        Spacer(Modifier.height(8.dp))
-        registry.all().forEach { tool ->
-            ToolRow(tool)
-            Spacer(Modifier.height(7.dp))
-        }
-
-        Spacer(Modifier.height(18.dp))
         ProbeSectionTitle("FINDINGS", "${findings.size} RECORDED")
         if (findings.isEmpty()) {
             Surface(
@@ -507,6 +519,10 @@ fun HackingScreen(client: LlmClientApi, modifier: Modifier = Modifier) {
 
     if (showSkills) {
         SkillsBrowserDialog(catalog = catalog, onDismiss = { showSkills = false })
+    }
+
+    if (showTools) {
+        ToolsBrowserDialog(tools = registry.all(), onDismiss = { showTools = false })
     }
 
     pendingApproval?.let { request ->
@@ -577,6 +593,45 @@ private fun loadSkillCatalog(context: Context): SkillCatalog {
         SkillParser.parse(path, markdown)
     }
     return SkillCatalog(skills)
+}
+
+@Composable
+private fun ToolsBrowserDialog(
+    tools: List<ProbeToolSpec>,
+    onDismiss: () -> Unit,
+) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = {
+            Text(
+                text = "TOOLS · ${tools.size} AVAILABLE",
+                style = MaterialTheme.typography.titleMedium,
+            )
+        },
+        text = {
+            Column(
+                modifier = Modifier
+                    .heightIn(max = 520.dp)
+                    .verticalScroll(rememberScrollState()),
+            ) {
+                Text(
+                    text = "Tools run only inside an approved engagement. ACTIVE tools pause for per-call approval.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = ReProbeColors.TextSecondary,
+                )
+                Spacer(Modifier.height(8.dp))
+                tools.forEach { tool ->
+                    ToolRow(tool)
+                    Spacer(Modifier.height(7.dp))
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = onDismiss) {
+                Text("CLOSE", style = MaterialTheme.typography.labelSmall)
+            }
+        },
+    )
 }
 
 @Composable
