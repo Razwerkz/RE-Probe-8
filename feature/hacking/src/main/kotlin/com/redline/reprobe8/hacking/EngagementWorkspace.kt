@@ -18,9 +18,8 @@ import com.redline.reprobe8.agent.workspace.WorkspaceSnapshot
  * Phone-local, in-memory engagement workspace.
  *
  * Goals lead to tool intents; executing an intent records evidence and a fact;
- * findings cite collected evidence. This is an original clean-room model that
- * borrows only high-level workflow ideas (goal/intent/fact/coverage) from
- * public ARTEX documentation.
+ * findings cite collected evidence. The goal/intent/fact/coverage workflow is
+ * inspired by public ARTEX concepts and implemented independently for Android.
  */
 class EngagementWorkspace {
     private val lock = Any()

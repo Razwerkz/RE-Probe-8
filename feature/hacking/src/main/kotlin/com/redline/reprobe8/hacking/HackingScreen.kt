@@ -184,7 +184,7 @@ fun HackingScreen(
                 )
                 Spacer(Modifier.height(3.dp))
                 Text(
-                    text = "Decepticon skills · clean-room workspace",
+                    text = "Decepticon skills · local workspace",
                     style = MaterialTheme.typography.titleMedium,
                     color = ReProbeColors.TextPrimary,
                 )
@@ -687,7 +687,7 @@ fun HackingScreen(
 
         Spacer(Modifier.height(14.dp))
         Text(
-            text = "Skills derived from BitterSecurity/Decepticon (Apache-2.0, commit 76849b1). Clean-room workflow inspired by public ARTEX concepts (AGPL-3.0; no ARTEX code or assets bundled). No Docker or Decepticon runtime is bundled.",
+            text = "Skills derived from BitterSecurity/Decepticon (Apache-2.0, commit 76849b1). Goal/intent/fact workflow inspired by ARTEX concepts (AGPL-3.0; no ARTEX code or assets bundled). No Docker or Decepticon runtime is bundled.",
             style = MaterialTheme.typography.labelSmall,
             color = ReProbeColors.TextSecondary,
         )

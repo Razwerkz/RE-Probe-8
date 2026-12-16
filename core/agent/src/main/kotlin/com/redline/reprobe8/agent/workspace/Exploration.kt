@@ -4,7 +4,7 @@ import com.redline.reprobe8.agent.findings.EvidenceRecord
 import com.redline.reprobe8.agent.findings.Finding
 
 /**
- * Clean-room phone-local exploration workspace models.
+ * Phone-local exploration workspace models.
  *
  * The workflow is intentionally small: a goal produces tool intents, executed
  * intents yield facts and evidence, and recorded findings cite that evidence.

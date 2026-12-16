@@ -93,7 +93,7 @@ class WorkspaceModelsTest {
         assertTrue(report.contains("FACT-1: TCP 127.0.0.1:8080 reachable (EV-1)"))
         assertTrue(report.contains("F-1 · Local service reachable"))
         assertTrue(report.contains("EV-1:"))
-        assertTrue(report.contains("clean-room", ignoreCase = true))
+        assertTrue(report.contains("phone-local goal/intent/fact exploration"))
     }
 
     @Test

@@ -20,7 +20,7 @@ object WorkspaceReport {
         appendLine("Generated: ${formatTime(generatedAtEpochMs)}")
         appendLine("Scope targets: ${scopeTargets.joinToString(", ").ifBlank { "(none)" }}")
         appendLine("Authorization reference: ${authorizationRef?.takeIf { it.isNotBlank() } ?: "(none)"}")
-        appendLine("Workspace: clean-room local agent workflow; no ARTEX code or assets bundled.")
+        appendLine("Workspace: phone-local goal/intent/fact exploration; no external runtime bundled.")
         appendLine()
 
         val coverage = WorkspaceMetrics.coverage(scopeTargets, snapshot)

@@ -1,6 +1,6 @@
-# ARTEX clean-room note
+# ARTEX implementation note
 
-RE Probe 8's Hacking workspace includes an original, phone-local workflow inspired by
+This note records the clean-room development method used for RE Probe 8's Hacking workspace, an original phone-local workflow inspired by
 publicly documented ARTEX concepts: goals, intents, facts, target coverage, evidence-
 backed findings, retest, and reports.
 
