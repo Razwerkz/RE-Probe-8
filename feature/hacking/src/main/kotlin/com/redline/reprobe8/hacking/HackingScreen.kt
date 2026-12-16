@@ -87,11 +87,7 @@ fun HackingScreen(client: LlmClientApi, modifier: Modifier = Modifier) {
     val agent = remember(client, toolbox) { HackingAgent(client, toolbox) }
     val scope = rememberCoroutineScope()
 
-    var skillQuery by rememberSaveable { mutableStateOf("") }
-    val filteredSkills = remember(catalog, skillQuery) {
-        if (skillQuery.isBlank()) catalog.all() else catalog.search(skillQuery, limit = 10)
-    }
-    var selectedSkill by remember { mutableStateOf<Skill?>(null) }
+    var showSkills by rememberSaveable { mutableStateOf(false) }
 
     var targetInput by rememberSaveable { mutableStateOf("") }
     var authorizationRef by rememberSaveable { mutableStateOf("") }
@@ -147,276 +143,312 @@ fun HackingScreen(client: LlmClientApi, modifier: Modifier = Modifier) {
         }
         Spacer(Modifier.height(8.dp))
         Text(
-            text = "The Decepticon Docker/LangGraph runtime is not bundled. This mode carries its curated skills, scope/approval model, tool contract and evidence schema into the phone. Local tools run only inside an approved engagement.",
+            text = "Phone-local authorized tools. Tools run only inside an approved engagement; active tools pause for per-call approval.",
             style = MaterialTheme.typography.bodySmall,
             color = ReProbeColors.TextSecondary,
         )
-
-        Spacer(Modifier.height(18.dp))
-        ProbeSectionTitle("SKILLS", "${catalog.all().size} OFFLINE PLAYBOOKS")
-        OutlinedTextField(
-            value = skillQuery,
-            onValueChange = { skillQuery = it },
-            modifier = Modifier.fillMaxWidth(),
-            singleLine = true,
-            label = {
-                Text("FILTER SKILLS", style = MaterialTheme.typography.labelSmall)
-            },
-        )
-        Spacer(Modifier.height(8.dp))
-        if (filteredSkills.isEmpty()) {
-            Text(
-                text = "No offline skill matches that filter.",
-                style = MaterialTheme.typography.bodySmall,
-                color = ReProbeColors.TextSecondary,
-            )
-        } else {
-            filteredSkills.forEach { skill ->
-                SkillRow(skill = skill, onRead = { selectedSkill = skill })
-                Spacer(Modifier.height(8.dp))
-            }
-        }
-
-        Spacer(Modifier.height(18.dp))
-        ProbeSectionTitle("ENGAGEMENT", "SCOPE + HUMAN APPROVAL")
-        OutlinedTextField(
-            value = targetInput,
-            onValueChange = {
-                targetInput = it
-                engagementError = null
-            },
-            modifier = Modifier.fillMaxWidth(),
-            singleLine = true,
-            enabled = !agentRunning,
-            label = {
-                Text("SCOPE TARGETS (COMMA SEPARATED)", style = MaterialTheme.typography.labelSmall)
-            },
-        )
-        Spacer(Modifier.height(8.dp))
-        OutlinedTextField(
-            value = authorizationRef,
-            onValueChange = {
-                authorizationRef = it
-                engagementError = null
-            },
-            modifier = Modifier.fillMaxWidth(),
-            singleLine = true,
-            enabled = !agentRunning,
-            label = {
-                Text("AUTHORIZATION REFERENCE", style = MaterialTheme.typography.labelSmall)
-            },
-        )
-        Spacer(Modifier.height(8.dp))
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Checkbox(
-                checked = confirmed,
-                onCheckedChange = { confirmed = it },
-                enabled = !agentRunning,
-            )
-            Spacer(Modifier.width(6.dp))
-            Text(
-                text = "I confirm I own or am explicitly authorized to test these targets.",
-                style = MaterialTheme.typography.bodySmall,
-                color = ReProbeColors.TextSecondary,
-            )
-        }
-        if (engagementError != null) {
-            Text(
-                text = "ERROR // $engagementError",
-                style = MaterialTheme.typography.labelSmall,
-                color = ReProbeColors.Danger,
-            )
-        }
-        Spacer(Modifier.height(8.dp))
+        Spacer(Modifier.height(10.dp))
         Button(
-            onClick = {
-                val targets = targetInput.split(',').map { it.trim() }.filter { it.isNotEmpty() }
-                val created = EngagementSession.create(
-                    EngagementScope(
-                        targets = targets,
-                        authorizationRef = authorizationRef.trim(),
-                    ),
-                )
-                if (created == null) {
-                    engagementError = "At least one target and an authorization reference are required."
-                } else {
-                    created.submitForApproval()
-                    session = created
-                    sessionStatus = created.status
-                    agentError = null
-                    agentLogs = emptyList()
-                    agentResult = null
-                    ledger.clear()
-                    findings = emptyList()
-                }
-            },
-            enabled = confirmed && !agentRunning,
+            onClick = { showSkills = true },
+            contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 12.dp, vertical = 8.dp),
         ) {
             Text(
-                text = "CREATE SCOPED SESSION",
-                style = MaterialTheme.typography.labelMedium,
+                text = "BROWSE SKILLS · ${catalog.all().size} OFFLINE PLAYBOOKS",
+                style = MaterialTheme.typography.labelSmall,
                 color = Color.White,
             )
         }
 
-        session?.let { activeSession ->
-            Spacer(Modifier.height(10.dp))
-            EngagementCard(
-                session = activeSession,
-                status = sessionStatus,
-                approveEnabled = !agentRunning,
-                onApprove = {
-                    activeSession.approve()
-                    sessionStatus = activeSession.status
-                },
-                onAbort = {
-                    activeSession.abort()
-                    sessionStatus = activeSession.status
-                    approvalDeferred?.complete(false)
-                },
-            )
+        Spacer(Modifier.height(18.dp))
+        ProbeSectionTitle("1 · SET UP ENGAGEMENT", "SCOPE + APPROVAL")
+        Surface(
+            modifier = Modifier.fillMaxWidth(),
+            shape = RoundedCornerShape(8.dp),
+            color = ReProbeColors.Steel,
+            border = BorderStroke(1.dp, ReProbeColors.Border),
+        ) {
+            Column(modifier = Modifier.padding(12.dp)) {
+                val activeSession = session
+                if (activeSession == null) {
+                    Text(
+                        text = "Enter the targets and authorization reference, confirm authorization, then create the engagement.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = ReProbeColors.TextSecondary,
+                    )
+                    Spacer(Modifier.height(8.dp))
+                    OutlinedTextField(
+                        value = targetInput,
+                        onValueChange = {
+                            targetInput = it
+                            engagementError = null
+                        },
+                        modifier = Modifier.fillMaxWidth(),
+                        singleLine = true,
+                        enabled = !agentRunning,
+                        label = {
+                            Text("TARGETS (COMMA SEPARATED)", style = MaterialTheme.typography.labelSmall)
+                        },
+                    )
+                    Spacer(Modifier.height(8.dp))
+                    OutlinedTextField(
+                        value = authorizationRef,
+                        onValueChange = {
+                            authorizationRef = it
+                            engagementError = null
+                        },
+                        modifier = Modifier.fillMaxWidth(),
+                        singleLine = true,
+                        enabled = !agentRunning,
+                        label = {
+                            Text("AUTHORIZATION REFERENCE", style = MaterialTheme.typography.labelSmall)
+                        },
+                    )
+                    Spacer(Modifier.height(8.dp))
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Checkbox(
+                            checked = confirmed,
+                            onCheckedChange = { confirmed = it },
+                            enabled = !agentRunning,
+                        )
+                        Spacer(Modifier.width(6.dp))
+                        Text(
+                            text = "I own or am authorized to test these targets.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = ReProbeColors.TextSecondary,
+                        )
+                    }
+                    if (engagementError != null) {
+                        Spacer(Modifier.height(4.dp))
+                        Text(
+                            text = "ERROR // $engagementError",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = ReProbeColors.Danger,
+                        )
+                    }
+                    Spacer(Modifier.height(8.dp))
+                    Button(
+                        onClick = {
+                            val targets = targetInput.split(',').map { it.trim() }.filter { it.isNotEmpty() }
+                            val created = EngagementSession.create(
+                                EngagementScope(
+                                    targets = targets,
+                                    authorizationRef = authorizationRef.trim(),
+                                ),
+                            )
+                            if (created == null) {
+                                engagementError = "At least one target and an authorization reference are required."
+                            } else {
+                                created.submitForApproval()
+                                session = created
+                                sessionStatus = created.status
+                                agentError = null
+                                agentLogs = emptyList()
+                                agentResult = null
+                                ledger.clear()
+                                findings = emptyList()
+                            }
+                        },
+                        enabled = confirmed && !agentRunning,
+                    ) {
+                        Text(
+                            text = "CREATE ENGAGEMENT",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = Color.White,
+                        )
+                    }
+                } else {
+                    EngagementSummary(
+                        session = activeSession,
+                        status = sessionStatus,
+                        approveEnabled = !agentRunning,
+                        onApprove = {
+                            activeSession.approve()
+                            sessionStatus = activeSession.status
+                        },
+                        onAbort = {
+                            activeSession.abort()
+                            sessionStatus = activeSession.status
+                            approvalDeferred?.complete(false)
+                        },
+                        onNewEngagement = {
+                            session = null
+                            sessionStatus = null
+                            targetInput = ""
+                            authorizationRef = ""
+                            confirmed = false
+                            engagementError = null
+                            agentError = null
+                            agentLogs = emptyList()
+                            agentResult = null
+                            ledger.clear()
+                            findings = emptyList()
+                        },
+                    )
+                }
+            }
         }
 
         Spacer(Modifier.height(18.dp))
-        ProbeSectionTitle("AGENT", "${providerInfo.label.uppercase()} · TOOL CALLING")
-        Text(
-            text = "${providerInfo.label} plans up to 3 tool rounds. Read-only tools execute inside an approved engagement; active tools pause for a one-time approval on every call. Out-of-scope targets are denied.",
-            style = MaterialTheme.typography.bodySmall,
-            color = ReProbeColors.TextSecondary,
-        )
-        providerInfo.toolRunBlockedReason?.let { blockedReason ->
-            Spacer(Modifier.height(6.dp))
-            Text(
-                text = "⚠ $blockedReason",
-                style = MaterialTheme.typography.labelSmall,
-                color = ReProbeColors.Warning,
-            )
-        }
-        Spacer(Modifier.height(8.dp))
-        OutlinedTextField(
-            value = objective,
-            onValueChange = {
-                objective = it
-                agentError = null
-            },
+        ProbeSectionTitle("2 · RUN AGENT", providerInfo.label.uppercase())
+        Surface(
             modifier = Modifier.fillMaxWidth(),
-            minLines = 2,
-            label = {
-                Text("OBJECTIVE", style = MaterialTheme.typography.labelSmall)
-            },
-        )
-        if (agentError != null) {
-            Spacer(Modifier.height(4.dp))
-            Text(
-                text = "ERROR // $agentError",
-                style = MaterialTheme.typography.labelSmall,
-                color = ReProbeColors.Danger,
-            )
-        }
-        Spacer(Modifier.height(8.dp))
-        Button(
-            onClick = {
+            shape = RoundedCornerShape(8.dp),
+            color = ReProbeColors.Steel,
+            border = BorderStroke(1.dp, ReProbeColors.Border),
+        ) {
+            Column(modifier = Modifier.padding(12.dp)) {
                 val activeSession = session
-                when {
-                    providerInfo.toolRunBlockedReason != null ->
-                        agentError = providerInfo.toolRunBlockedReason
+                val activeStatus = activeSession?.let { sessionStatus ?: it.status }
+                if (activeSession == null || activeStatus != EngagementStatus.APPROVED) {
+                    val lockedMessage = when {
+                        activeSession == null -> "Create an engagement in step 1 to enable the agent."
+                        activeStatus == EngagementStatus.AWAITING_APPROVAL ->
+                            "Approve the engagement in step 1 to enable the agent."
+                        else -> "Create a new engagement in step 1 to enable the agent."
+                    }
+                    Text(
+                        text = lockedMessage,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = ReProbeColors.TextSecondary,
+                    )
+                } else {
+                    Text(
+                        text = "Up to 3 rounds. Active tools pause for approval. Out-of-scope targets are denied.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = ReProbeColors.TextSecondary,
+                    )
+                    providerInfo.toolRunBlockedReason?.let { blockedReason ->
+                        Spacer(Modifier.height(6.dp))
+                        Text(
+                            text = "⚠ $blockedReason",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = ReProbeColors.Warning,
+                        )
+                    }
+                    Spacer(Modifier.height(8.dp))
+                    OutlinedTextField(
+                        value = objective,
+                        onValueChange = {
+                            objective = it
+                            agentError = null
+                        },
+                        modifier = Modifier.fillMaxWidth(),
+                        minLines = 2,
+                        label = {
+                            Text("OBJECTIVE", style = MaterialTheme.typography.labelSmall)
+                        },
+                    )
+                    if (agentError != null) {
+                        Spacer(Modifier.height(4.dp))
+                        Text(
+                            text = "ERROR // $agentError",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = ReProbeColors.Danger,
+                        )
+                    }
+                    Spacer(Modifier.height(8.dp))
+                    Button(
+                        onClick = {
+                            when {
+                                providerInfo.toolRunBlockedReason != null ->
+                                    agentError = providerInfo.toolRunBlockedReason
 
-                    activeSession == null -> agentError = "Create a scoped engagement first."
-                    activeSession.status != EngagementStatus.APPROVED ->
-                        agentError = "Approve the engagement before running the agent."
-                    objective.isBlank() -> agentError = "Enter an objective."
-                    agentRunning -> Unit
-                    else -> {
-                        agentRunning = true
-                        agentLogs = emptyList()
-                        agentResult = null
-                        agentError = null
-                        scope.launch {
-                            try {
-                                val result = agent.run(
-                                    session = activeSession,
-                                    objective = objective.trim(),
-                                    onLog = { line -> agentLogs = agentLogs + line },
-                                    requestApproval = { request ->
-                                        val deferred = CompletableDeferred<Boolean>()
-                                        pendingApproval = request
-                                        approvalDeferred = deferred
+                                objective.isBlank() -> agentError = "Enter an objective."
+                                agentRunning -> Unit
+                                else -> {
+                                    agentRunning = true
+                                    agentLogs = emptyList()
+                                    agentResult = null
+                                    agentError = null
+                                    scope.launch {
                                         try {
-                                            deferred.await()
+                                            val result = agent.run(
+                                                session = activeSession,
+                                                objective = objective.trim(),
+                                                onLog = { line -> agentLogs = agentLogs + line },
+                                                requestApproval = { request ->
+                                                    val deferred = CompletableDeferred<Boolean>()
+                                                    pendingApproval = request
+                                                    approvalDeferred = deferred
+                                                    try {
+                                                        deferred.await()
+                                                    } finally {
+                                                        pendingApproval = null
+                                                        approvalDeferred = null
+                                                    }
+                                                },
+                                            )
+                                            agentResult = result
+                                        } catch (error: CancellationException) {
+                                            throw error
+                                        } catch (error: Exception) {
+                                            agentError = "Agent failed: ${error.message ?: error::class.simpleName}"
                                         } finally {
-                                            pendingApproval = null
-                                            approvalDeferred = null
+                                            findings = ledger.snapshot()
+                                            agentRunning = false
                                         }
-                                    },
+                                    }
+                                }
+                            }
+                        },
+                        enabled = !agentRunning && providerInfo.toolRunBlockedReason == null,
+                    ) {
+                        Text(
+                            text = if (agentRunning) "AGENT RUNNING…" else "RUN AGENT",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = Color.White,
+                        )
+                    }
+                    if (agentResult != null) {
+                        Spacer(Modifier.height(8.dp))
+                        Surface(
+                            modifier = Modifier.fillMaxWidth(),
+                            shape = RoundedCornerShape(8.dp),
+                            color = ReProbeColors.Charcoal,
+                            border = BorderStroke(1.dp, ReProbeColors.Border),
+                        ) {
+                            Column(modifier = Modifier.padding(11.dp)) {
+                                Text(
+                                    text = "AGENT RESULT",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = ReProbeColors.Crimson,
                                 )
-                                agentResult = result
-                            } catch (error: CancellationException) {
-                                throw error
-                            } catch (error: Exception) {
-                                agentError = "Agent failed: ${error.message ?: error::class.simpleName}"
-                            } finally {
-                                findings = ledger.snapshot()
-                                agentRunning = false
+                                Spacer(Modifier.height(4.dp))
+                                Text(
+                                    text = agentResult ?: "",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = ReProbeColors.TextPrimary,
+                                )
                             }
                         }
                     }
-                }
-            },
-            enabled = !agentRunning && providerInfo.toolRunBlockedReason == null,
-        ) {
-            Text(
-                text = if (agentRunning) "AGENT RUNNING…" else "RUN AGENT",
-                style = MaterialTheme.typography.labelMedium,
-                color = Color.White,
-            )
-        }
-        if (agentResult != null) {
-            Spacer(Modifier.height(8.dp))
-            Surface(
-                modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(8.dp),
-                color = ReProbeColors.Steel,
-                border = BorderStroke(1.dp, ReProbeColors.Border),
-            ) {
-                Column(modifier = Modifier.padding(11.dp)) {
-                    Text(
-                        text = "AGENT RESULT",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = ReProbeColors.Crimson,
-                    )
-                    Spacer(Modifier.height(4.dp))
-                    Text(
-                        text = agentResult ?: "",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = ReProbeColors.TextPrimary,
-                    )
-                }
-            }
-        }
-        if (agentLogs.isNotEmpty()) {
-            Spacer(Modifier.height(8.dp))
-            Surface(
-                modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(8.dp),
-                color = ReProbeColors.Steel,
-                border = BorderStroke(1.dp, ReProbeColors.Border),
-            ) {
-                Column(modifier = Modifier.padding(11.dp)) {
-                    Text(
-                        text = "AGENT TRACE",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = ReProbeColors.Crimson,
-                    )
-                    Spacer(Modifier.height(4.dp))
-                    agentLogs.forEach { line ->
-                        Text(
-                            text = line,
-                            style = MaterialTheme.typography.labelSmall.copy(
-                                fontFamily = FontFamily.Monospace,
-                                lineHeight = 16.sp,
-                            ),
-                            color = ReProbeColors.TextSecondary,
-                        )
+                    if (agentLogs.isNotEmpty()) {
+                        Spacer(Modifier.height(8.dp))
+                        Surface(
+                            modifier = Modifier.fillMaxWidth(),
+                            shape = RoundedCornerShape(8.dp),
+                            color = ReProbeColors.Charcoal,
+                            border = BorderStroke(1.dp, ReProbeColors.Border),
+                        ) {
+                            Column(modifier = Modifier.padding(11.dp)) {
+                                Text(
+                                    text = "AGENT TRACE",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = ReProbeColors.Crimson,
+                                )
+                                Spacer(Modifier.height(4.dp))
+                                agentLogs.forEach { line ->
+                                    Text(
+                                        text = line,
+                                        style = MaterialTheme.typography.labelSmall.copy(
+                                            fontFamily = FontFamily.Monospace,
+                                            lineHeight = 16.sp,
+                                        ),
+                                        color = ReProbeColors.TextSecondary,
+                                    )
+                                }
+                            }
+                        }
                     }
                 }
             }
@@ -473,8 +505,8 @@ fun HackingScreen(client: LlmClientApi, modifier: Modifier = Modifier) {
         )
     }
 
-    selectedSkill?.let { skill ->
-        SkillDialog(skill = skill, onDismiss = { selectedSkill = null })
+    if (showSkills) {
+        SkillsBrowserDialog(catalog = catalog, onDismiss = { showSkills = false })
     }
 
     pendingApproval?.let { request ->
@@ -593,81 +625,94 @@ private fun SkillRow(skill: Skill, onRead: () -> Unit) {
 }
 
 @Composable
-private fun EngagementCard(
+private fun EngagementSummary(
     session: EngagementSession,
     status: EngagementStatus?,
     approveEnabled: Boolean,
     onApprove: () -> Unit,
     onAbort: () -> Unit,
+    onNewEngagement: () -> Unit,
 ) {
     val displayStatus = status ?: session.status
-    Surface(
-        modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(8.dp),
-        color = ReProbeColors.Steel,
-        border = BorderStroke(1.dp, ReProbeColors.Border),
-    ) {
-        Column(modifier = Modifier.padding(12.dp)) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Text(
-                    text = "LOCAL ENGAGEMENT",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = ReProbeColors.TextSecondary,
-                )
-                Spacer(Modifier.weight(1f))
-                ProbeStatusPill(
-                    text = displayStatus.name,
-                    color = when (displayStatus) {
-                        EngagementStatus.APPROVED -> ReProbeColors.Online
-                        EngagementStatus.AWAITING_APPROVAL -> ReProbeColors.Warning
-                        EngagementStatus.ABORTED, EngagementStatus.COMPLETED -> ReProbeColors.Danger
-                        else -> ReProbeColors.TextSecondary
-                    },
-                )
-            }
-            Spacer(Modifier.height(6.dp))
+    Column {
+        Row(verticalAlignment = Alignment.CenterVertically) {
             Text(
-                text = "Targets: ${session.scope.targets.joinToString()}",
-                style = MaterialTheme.typography.bodySmall,
-                color = ReProbeColors.TextPrimary,
-            )
-            Text(
-                text = "Authorization: ${session.scope.authorizationRef}",
-                style = MaterialTheme.typography.bodySmall,
+                text = "SCOPE",
+                style = MaterialTheme.typography.labelSmall,
                 color = ReProbeColors.TextSecondary,
             )
-            Spacer(Modifier.height(8.dp))
-            when (displayStatus) {
-                EngagementStatus.AWAITING_APPROVAL -> {
-                    Button(onClick = onApprove, enabled = approveEnabled) {
-                        Text(
-                            text = "APPROVE ENGAGEMENT",
-                            style = MaterialTheme.typography.labelMedium,
-                            color = Color.White,
-                        )
-                    }
-                }
-                EngagementStatus.APPROVED -> {
+            Spacer(Modifier.weight(1f))
+            ProbeStatusPill(
+                text = displayStatus.name,
+                color = when (displayStatus) {
+                    EngagementStatus.APPROVED -> ReProbeColors.Online
+                    EngagementStatus.AWAITING_APPROVAL -> ReProbeColors.Warning
+                    EngagementStatus.ABORTED, EngagementStatus.COMPLETED -> ReProbeColors.Danger
+                    else -> ReProbeColors.TextSecondary
+                },
+            )
+        }
+        Spacer(Modifier.height(6.dp))
+        Text(
+            text = "Targets: ${session.scope.targets.joinToString()}",
+            style = MaterialTheme.typography.bodySmall,
+            color = ReProbeColors.TextPrimary,
+        )
+        Text(
+            text = "Authorization: ${session.scope.authorizationRef}",
+            style = MaterialTheme.typography.bodySmall,
+            color = ReProbeColors.TextSecondary,
+        )
+        Spacer(Modifier.height(8.dp))
+        when (displayStatus) {
+            EngagementStatus.AWAITING_APPROVAL -> {
+                Text(
+                    text = "Review the scope above, then approve to enable the agent.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = ReProbeColors.TextSecondary,
+                )
+                Spacer(Modifier.height(6.dp))
+                Button(onClick = onApprove, enabled = approveEnabled) {
                     Text(
-                        text = "Approved. Read-only tools can run; active tools pause for a single-use approval on every call.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = ReProbeColors.Online,
+                        text = "APPROVE ENGAGEMENT",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = Color.White,
                     )
                 }
-                else -> {
+                TextButton(onClick = onAbort) {
                     Text(
-                        text = "Session is ${displayStatus.name.lowercase()}; tool calls are denied.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = ReProbeColors.TextSecondary,
+                        text = "ABORT",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = ReProbeColors.Danger,
                     )
                 }
             }
-            if (displayStatus == EngagementStatus.AWAITING_APPROVAL || displayStatus == EngagementStatus.APPROVED) {
+            EngagementStatus.APPROVED -> {
+                Text(
+                    text = "Approved. Continue to step 2.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = ReProbeColors.Online,
+                )
                 TextButton(onClick = onAbort) {
                     Text(
-                        text = "ABORT SESSION",
+                        text = "ABORT",
                         style = MaterialTheme.typography.labelSmall,
                         color = ReProbeColors.Danger,
+                    )
+                }
+            }
+            else -> {
+                Text(
+                    text = "Engagement ${displayStatus.name.lowercase()}; tools are disabled.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = ReProbeColors.TextSecondary,
+                )
+                Spacer(Modifier.height(6.dp))
+                Button(onClick = onNewEngagement) {
+                    Text(
+                        text = "NEW ENGAGEMENT",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = Color.White,
                     )
                 }
             }
@@ -786,47 +831,96 @@ private fun FindingCard(finding: Finding) {
 }
 
 @Composable
-private fun SkillDialog(skill: Skill, onDismiss: () -> Unit) {
+private fun SkillsBrowserDialog(
+    catalog: SkillCatalog,
+    onDismiss: () -> Unit,
+) {
+    var query by rememberSaveable { mutableStateOf("") }
+    var selected by remember { mutableStateOf<Skill?>(null) }
+    val filtered = remember(catalog, query) {
+        if (query.isBlank()) catalog.all() else catalog.search(query, limit = 10)
+    }
+    val skill = selected
     AlertDialog(
         onDismissRequest = onDismiss,
         title = {
             Text(
-                text = skill.name,
+                text = skill?.name ?: "SKILLS · ${catalog.all().size} OFFLINE PLAYBOOKS",
                 style = MaterialTheme.typography.titleMedium,
             )
         },
         text = {
             Column(
                 modifier = Modifier
-                    .heightIn(max = 460.dp)
+                    .heightIn(max = 520.dp)
                     .verticalScroll(rememberScrollState()),
             ) {
-                Text(
-                    text = skill.description,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = ReProbeColors.TextSecondary,
-                )
-                Spacer(Modifier.height(6.dp))
-                Text(
-                    text = skill.tags.joinToString(" · "),
-                    style = MaterialTheme.typography.labelSmall,
-                    color = ReProbeColors.TextSecondary,
-                )
-                Spacer(Modifier.height(10.dp))
-                Text(
-                    text = skill.body,
-                    style = MaterialTheme.typography.labelSmall.copy(
-                        fontFamily = FontFamily.Monospace,
-                        lineHeight = 16.sp,
-                    ),
-                    color = ReProbeColors.TextSecondary,
-                )
+                if (skill == null) {
+                    OutlinedTextField(
+                        value = query,
+                        onValueChange = { query = it },
+                        modifier = Modifier.fillMaxWidth(),
+                        singleLine = true,
+                        label = {
+                            Text("FILTER SKILLS", style = MaterialTheme.typography.labelSmall)
+                        },
+                    )
+                    Spacer(Modifier.height(8.dp))
+                    if (filtered.isEmpty()) {
+                        Text(
+                            text = "No offline skill matches that filter.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = ReProbeColors.TextSecondary,
+                        )
+                    } else {
+                        filtered.forEach { item ->
+                            SkillRow(skill = item, onRead = { selected = item })
+                            Spacer(Modifier.height(8.dp))
+                        }
+                    }
+                } else {
+                    Text(
+                        text = skill.description,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = ReProbeColors.TextSecondary,
+                    )
+                    Spacer(Modifier.height(6.dp))
+                    Text(
+                        text = skill.tags.joinToString(" · "),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = ReProbeColors.TextSecondary,
+                    )
+                    Spacer(Modifier.height(10.dp))
+                    Text(
+                        text = skill.body,
+                        style = MaterialTheme.typography.labelSmall.copy(
+                            fontFamily = FontFamily.Monospace,
+                            lineHeight = 16.sp,
+                        ),
+                        color = ReProbeColors.TextSecondary,
+                    )
+                }
             }
         },
         confirmButton = {
-            TextButton(onClick = onDismiss) {
-                Text("CLOSE", style = MaterialTheme.typography.labelSmall)
+            if (skill == null) {
+                TextButton(onClick = onDismiss) {
+                    Text("CLOSE", style = MaterialTheme.typography.labelSmall)
+                }
+            } else {
+                TextButton(onClick = { selected = null }) {
+                    Text("← BACK", style = MaterialTheme.typography.labelSmall)
+                }
             }
+        },
+        dismissButton = if (skill != null) {
+            {
+                TextButton(onClick = onDismiss) {
+                    Text("CLOSE", style = MaterialTheme.typography.labelSmall)
+                }
+            }
+        } else {
+            null
         },
     )
 }
