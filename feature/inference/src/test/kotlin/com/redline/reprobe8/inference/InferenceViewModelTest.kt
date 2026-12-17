@@ -1250,6 +1250,181 @@ class InferenceViewModelTest {
         }
 
     @Test
+    fun `loading a session with unavailable model falls back to current provider model`() =
+        runTest(testDispatcher) {
+            val file = java.io.File.createTempFile("reprobe8-vm-model", ".json").also { it.delete() }
+            try {
+                val store = InferenceHistoryStore(file)
+                store.save(
+                    listOf(
+                        StoredInferenceSession(
+                            id = "local-session",
+                            title = "Local session",
+                            createdAt = 1L,
+                            updatedAt = 2L,
+                            selectedModelId = "gemma-4-E4B-it-Q4_0",
+                            providerId = "local-server",
+                            providerLabel = "Local server (llama.cpp)",
+                            messages = listOf(
+                                StoredChatMessage(id = 1L, role = "USER", content = "Hello"),
+                                StoredChatMessage(id = 2L, role = "ASSISTANT", content = "Hi"),
+                            ),
+                        ),
+                    ),
+                )
+                val nanoInfo = LlmProviderInfo(
+                    id = "gemini-nano",
+                    label = "Gemini Nano (AICore)",
+                    activeModelId = GEMINI_NANO_MODEL_ID,
+                    contextLimitTokens = 4096,
+                    toolCallingSupported = true,
+                )
+                val client = FakeLlmClient().apply {
+                    providerInfo = nanoInfo
+                    modelsResult = listOf(LlmModel(GEMINI_NANO_MODEL_ID, contextLimit = 4096, displayName = nanoInfo.label))
+                }
+                val viewModel = InferenceViewModel(
+                    client = client,
+                    historyStore = store,
+                    ioDispatcher = testDispatcher,
+                )
+                advanceUntilIdle()
+
+                viewModel.loadSession("local-session")
+                advanceUntilIdle()
+
+                val state = viewModel.uiState.value
+                assertEquals(2, state.messages.size)
+                assertEquals(GEMINI_NANO_MODEL_ID, state.selectedModelId)
+                assertEquals(4096, state.selectedModel.contextLimit)
+            } finally {
+                file.delete()
+            }
+        }
+
+    @Test
+    fun `deleting last message removes the saved session from history`() = runTest(testDispatcher) {
+        val file = java.io.File.createTempFile("reprobe8-vm-delete", ".json").also { it.delete() }
+        try {
+            val store = InferenceHistoryStore(file)
+            val client = FakeLlmClient().apply {
+                streamFactory = {
+                    flowOf(
+                        ChatStreamEvent.ContentDelta("answer"),
+                        ChatStreamEvent.Completed(
+                            finishReason = "stop",
+                            contentChars = 6,
+                            reasoningChars = 0,
+                            truncated = false,
+                        ),
+                    )
+                }
+            }
+            val viewModel = InferenceViewModel(
+                client = client,
+                historyStore = store,
+                ioDispatcher = testDispatcher,
+            )
+            advanceUntilIdle()
+            viewModel.sendMessage("Hello")
+            advanceUntilIdle()
+            assertEquals(1, store.load().sessions.size)
+
+            val ids = viewModel.uiState.value.messages.map { it.id }
+            ids.forEach { viewModel.deleteMessage(it) }
+            advanceUntilIdle()
+
+            val state = viewModel.uiState.value
+            assertTrue(state.messages.isEmpty())
+            assertTrue(state.sessionHistory.isEmpty())
+            assertNull(state.currentSessionId)
+            assertTrue(store.load().sessions.isEmpty())
+        } finally {
+            file.delete()
+        }
+    }
+
+    @Test
+    fun `editing custom system prompt and closing dialog persists it without sending`() =
+        runTest(testDispatcher) {
+            val file = java.io.File.createTempFile("reprobe8-vm-prompt", ".json").also { it.delete() }
+            try {
+                val store = InferenceHistoryStore(file)
+                val client = FakeLlmClient().apply {
+                    streamFactory = {
+                        flowOf(
+                            ChatStreamEvent.ContentDelta("ok"),
+                            ChatStreamEvent.Completed(
+                                finishReason = "stop",
+                                contentChars = 2,
+                                reasoningChars = 0,
+                                truncated = false,
+                            ),
+                        )
+                    }
+                }
+                val viewModel = InferenceViewModel(
+                    client = client,
+                    historyStore = store,
+                    ioDispatcher = testDispatcher,
+                )
+                advanceUntilIdle()
+                viewModel.sendMessage("Hello")
+                advanceUntilIdle()
+                val requestsBefore = client.requests.size
+
+                viewModel.setCustomSystemPrompt("Edited instruction")
+                viewModel.saveCurrentSession()
+                advanceUntilIdle()
+
+                assertEquals(requestsBefore, client.requests.size)
+                assertEquals("Edited instruction", store.load().sessions.single().customSystemPrompt)
+                val sessionId = viewModel.uiState.value.currentSessionId!!
+                viewModel.newSession()
+                viewModel.loadSession(sessionId)
+                advanceUntilIdle()
+                assertEquals("Edited instruction", viewModel.uiState.value.customSystemPrompt)
+            } finally {
+                file.delete()
+            }
+        }
+
+    @Test
+    fun `manual follow-up after source handoff is not tagged and source context can be cleared`() =
+        runTest(testDispatcher) {
+            val client = FakeLlmClient().apply {
+                streamFactory = {
+                    flowOf(
+                        ChatStreamEvent.ContentDelta("ok"),
+                        ChatStreamEvent.Completed(
+                            finishReason = "stop",
+                            contentChars = 2,
+                            reasoningChars = 0,
+                            truncated = false,
+                        ),
+                    )
+                }
+            }
+            val viewModel = InferenceViewModel(client)
+            advanceUntilIdle()
+
+            viewModel.consumeInitialPrompt("RAW REPORT", "Network probe")
+            advanceUntilIdle()
+            viewModel.sendMessage("manual follow-up")
+            advanceUntilIdle()
+
+            val state = viewModel.uiState.value
+            val userMessages = state.messages.filter { it.role == ChatRole.USER }
+            assertEquals(2, userMessages.size)
+            assertEquals("Network probe", userMessages[0].sourceLabel)
+            assertNull(userMessages[1].sourceLabel)
+            assertEquals("Network probe", state.currentSourceLabel)
+
+            viewModel.clearSourceContext()
+            assertNull(viewModel.uiState.value.currentSourceLabel)
+        }
+
+    @Test
     fun `corrupted saved history surfaces a notice without crashing`() = runTest(testDispatcher) {
         val file = java.io.File.createTempFile("reprobe8-vm-corrupt", ".json")
         try {

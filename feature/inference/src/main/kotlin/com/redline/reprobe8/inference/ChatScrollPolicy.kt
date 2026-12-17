@@ -19,3 +19,18 @@ internal fun nextAutoFollow(
     !scrolling -> atBottom
     else -> currentlyFollowing
 }
+
+/**
+ * Search navigation disables follow so matches do not scroll away, and
+ * closing search or clearing the query restores the default follow behavior.
+ */
+internal fun autoFollowAfterSearchChange(
+    currentlyFollowing: Boolean,
+    searchActive: Boolean,
+    searchQueryBlank: Boolean,
+    searchOpen: Boolean,
+): Boolean = when {
+    searchActive -> false
+    !searchOpen || searchQueryBlank -> true
+    else -> currentlyFollowing
+}

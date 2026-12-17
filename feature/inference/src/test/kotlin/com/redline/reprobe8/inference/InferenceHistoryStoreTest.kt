@@ -80,6 +80,8 @@ class InferenceHistoryStoreTest {
         assertEquals("Audit", summary.title)
         assertEquals(2, summary.messageCount)
         assertTrue(summary.preview.contains("Answer"))
+        assertEquals("Local server (llama.cpp)", summary.providerLabel)
+        assertEquals("gemma-4-E4B-it-Q4_0", summary.selectedModelId)
     }
 
     @Test

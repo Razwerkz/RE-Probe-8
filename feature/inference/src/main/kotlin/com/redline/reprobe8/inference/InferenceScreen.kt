@@ -86,7 +86,9 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 import kotlin.math.roundToInt
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 @Composable
 fun InferenceScreen(
@@ -167,9 +169,12 @@ fun InferenceScreen(
         ActivityResultContracts.OpenDocument(),
     ) { uri ->
         if (uri != null) {
-            when (val result = readAttachment(context, uri)) {
-                is AttachmentReadResult.Success -> viewModel.attachTextFile(result.name, result.bytes)
-                is AttachmentReadResult.Failure -> viewModel.handleAttachmentReadFailure(result.message)
+            scope.launch {
+                val result = withContext(Dispatchers.IO) { readAttachment(context, uri) }
+                when (result) {
+                    is AttachmentReadResult.Success -> viewModel.attachTextFile(result.name, result.bytes)
+                    is AttachmentReadResult.Failure -> viewModel.handleAttachmentReadFailure(result.message)
+                }
             }
         }
     }
@@ -201,9 +206,14 @@ fun InferenceScreen(
         }
     }
 
-    LaunchedEffect(searchQuery) {
+    LaunchedEffect(searchQuery, searchOpen) {
         currentMatchPosition = -1
-        if (searchQuery.isNotBlank()) autoFollow = false
+        autoFollow = autoFollowAfterSearchChange(
+            currentlyFollowing = autoFollow,
+            searchActive = searchOpen && searchQuery.isNotBlank(),
+            searchQueryBlank = searchQuery.isBlank(),
+            searchOpen = searchOpen,
+        )
     }
 
     LaunchedEffect(
@@ -363,6 +373,7 @@ fun InferenceScreen(
                 )
             },
             onClearAttachment = viewModel::clearAttachment,
+            onClearSource = viewModel::clearSourceContext,
             onApplyPromptTemplate = viewModel::applyPromptTemplate,
         )
     }
@@ -421,7 +432,10 @@ fun InferenceScreen(
             state = state,
             onSelectPreset = viewModel::setSystemPromptPreset,
             onCustomChange = viewModel::setCustomSystemPrompt,
-            onDismiss = { showPromptDialog = false },
+            onDismiss = {
+                viewModel.saveCurrentSession()
+                showPromptDialog = false
+            },
         )
     }
 
@@ -1432,6 +1446,7 @@ private fun Composer(
     onStop: () -> Unit,
     onAttach: () -> Unit,
     onClearAttachment: () -> Unit,
+    onClearSource: () -> Unit,
     onApplyPromptTemplate: (PromptTemplate) -> Unit,
 ) {
     Surface(
@@ -1460,6 +1475,13 @@ private fun Composer(
                             color = ReProbeColors.Crimson,
                             modifier = Modifier.padding(horizontal = 6.dp, vertical = 3.dp),
                         )
+                    }
+                    Spacer(Modifier.width(4.dp))
+                    TextButton(
+                        onClick = onClearSource,
+                        contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp),
+                    ) {
+                        Text("CLEAR", style = MaterialTheme.typography.labelSmall, color = ReProbeColors.TextSecondary)
                     }
                 }
                 val suggestions = sourceFollowUpSuggestions(currentSourceLabel)
@@ -1958,10 +1980,18 @@ private fun HistoryDialog(
                                     }
                                 }
                                 Spacer(Modifier.height(2.dp))
+                                val meta = buildList {
+                                    add(formatter.format(Date(session.updatedAt)))
+                                    add("${session.messageCount} messages")
+                                    session.providerLabel?.takeIf { it.isNotBlank() }?.let { add(it) }
+                                    session.selectedModelId?.takeIf { it.isNotBlank() }?.let { add(it) }
+                                }.joinToString(" · ")
                                 Text(
-                                    text = "${formatter.format(Date(session.updatedAt))} · ${session.messageCount} messages",
+                                    text = meta,
                                     style = MaterialTheme.typography.labelSmall,
                                     color = ReProbeColors.TextSecondary,
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis,
                                 )
                                 if (session.preview.isNotBlank()) {
                                     Text(

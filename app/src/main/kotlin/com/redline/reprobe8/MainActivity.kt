@@ -24,6 +24,7 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.repeatOnLifecycle
+import androidx.lifecycle.viewmodel.compose.viewModel
 import com.redline.reprobe8.bluetooth.BluetoothPlugin
 import com.redline.reprobe8.camera.CameraPlugin
 import com.redline.reprobe8.data.SettingsRepository
@@ -137,9 +138,11 @@ fun ReProbeApp(isUnfolded: Boolean) {
         LlmProviderKind.LOCAL_SERVER -> localLlmClient
     }
 
-    // Stable holders so provider/AICore changes never recreate plugins or wipe screens.
-    val inferenceClient = remember { DelegatingLlmClient(currentInferenceClient) }
-    val hackingClient = remember { DelegatingLlmClient(currentHackingClient) }
+    // Stable holders retained across Activity recreation so a retained
+    // InferenceViewModel never stays bound to closed composition-scoped clients.
+    val retainedClients: RetainedLlmClients = viewModel()
+    val inferenceClient = retainedClients.inferenceClient(currentInferenceClient)
+    val hackingClient = retainedClients.hackingClient(currentHackingClient)
     SideEffect {
         inferenceClient.update(currentInferenceClient)
         hackingClient.update(currentHackingClient)
@@ -147,11 +150,15 @@ fun ReProbeApp(isUnfolded: Boolean) {
 
     val sharedServerStatus = remember { MutableStateFlow(ServerStatus.OFFLINE) }
     val sharedProviderInfo = remember { MutableStateFlow(inferenceClient.providerInfo) }
-    LaunchedEffect(inferenceClient) {
-        inferenceClient.healthFlow().collect { sharedServerStatus.value = it }
-    }
-    LaunchedEffect(inferenceClient) {
-        inferenceClient.providerInfoFlow().collect { sharedProviderInfo.value = it }
+    LaunchedEffect(inferenceClient, lifecycleOwner) {
+        lifecycleOwner.lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
+            launch {
+                inferenceClient.healthFlow().collect { sharedServerStatus.value = it }
+            }
+            launch {
+                inferenceClient.providerInfoFlow().collect { sharedProviderInfo.value = it }
+            }
+        }
     }
     val serverStatus by sharedServerStatus.collectAsStateWithLifecycle()
     val llmProviderInfo by sharedProviderInfo.collectAsStateWithLifecycle()

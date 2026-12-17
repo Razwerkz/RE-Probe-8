@@ -45,6 +45,34 @@ class ChatScrollPolicyTest {
     }
 
     @Test
+    fun `closing or clearing search restores auto follow`() {
+        assertFalse(
+            autoFollowAfterSearchChange(
+                currentlyFollowing = true,
+                searchActive = true,
+                searchQueryBlank = false,
+                searchOpen = true,
+            ),
+        )
+        assertTrue(
+            autoFollowAfterSearchChange(
+                currentlyFollowing = false,
+                searchActive = false,
+                searchQueryBlank = true,
+                searchOpen = false,
+            ),
+        )
+        assertTrue(
+            autoFollowAfterSearchChange(
+                currentlyFollowing = false,
+                searchActive = false,
+                searchQueryBlank = true,
+                searchOpen = true,
+            ),
+        )
+    }
+
+    @Test
     fun `settled scroll re-enables follow only when at the bottom`() {
         assertTrue(
             nextAutoFollow(

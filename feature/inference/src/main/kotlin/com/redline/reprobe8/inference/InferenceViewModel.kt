@@ -72,6 +72,7 @@ data class InferenceUiState(
     val pinnedMessageIds: Set<Long> = emptySet(),
     val excludedMessageIds: Set<Long> = emptySet(),
     val currentSourceLabel: String? = null,
+    val pendingSourceLabel: String? = null,
     val sessionHistory: List<InferenceSessionSummary> = emptyList(),
     val currentSessionId: String? = null,
     val currentSessionTitle: String = "New session",
@@ -188,7 +189,21 @@ class InferenceViewModel(
 
     private fun persistCurrentSession() {
         val state = _uiState.value
-        if (state.messages.isEmpty()) return
+        if (state.messages.isEmpty()) {
+            val sessionId = currentSessionId ?: return
+            storedSessions = storedSessions.filterNot { it.id == sessionId }
+            currentSessionId = null
+            historyRevision += 1
+            _uiState.update { current ->
+                current.copy(
+                    sessionHistory = storedSessions.map { it.summary() },
+                    currentSessionId = null,
+                    currentSessionTitle = "New session",
+                )
+            }
+            saveSessionsToDisk(storedSessions)
+            return
+        }
         val now = clock()
         val sessionId = currentSessionId ?: UUID.randomUUID().toString().also { currentSessionId = it }
         val existing = storedSessions.firstOrNull { it.id == sessionId }
@@ -250,7 +265,11 @@ class InferenceViewModel(
                 messages = restoredMessages,
                 isStreaming = false,
                 loadingModelId = null,
-                selectedModelId = stored.selectedModelId?.takeIf { it.isNotBlank() } ?: state.selectedModelId,
+                selectedModelId = stored.selectedModelId
+                    ?.takeIf { id -> state.models.any { it.id == id } }
+                    ?: state.selectedModelId.takeIf { id -> state.models.any { it.id == id } }
+                    ?: state.models.firstOrNull()?.id
+                    ?: state.selectedModelId,
                 systemPromptPresetId = stored.systemPromptPresetId
                     .takeIf { id -> SYSTEM_PROMPT_PRESETS.any { it.id == id } }
                     ?: DEFAULT_SYSTEM_PROMPT_PRESET_ID,
@@ -263,6 +282,7 @@ class InferenceViewModel(
                 pinnedMessageIds = stored.pinnedMessageIds.filter { it in restoredIds }.toSet(),
                 excludedMessageIds = stored.excludedMessageIds.filter { it in restoredIds }.toSet(),
                 currentSourceLabel = stored.sourceLabel,
+                pendingSourceLabel = null,
                 currentSessionId = stored.id,
                 currentSessionTitle = stored.title,
             )
@@ -497,10 +517,17 @@ class InferenceViewModel(
                 pinnedMessageIds = emptySet(),
                 excludedMessageIds = emptySet(),
                 currentSourceLabel = null,
+                pendingSourceLabel = null,
                 currentSessionId = null,
                 currentSessionTitle = "New session",
             )
         }
+    }
+
+    /** Dismisses the session source chip and follow-up suggestions. */
+    fun clearSourceContext() {
+        _uiState.update { it.copy(currentSourceLabel = null, pendingSourceLabel = null) }
+        persistCurrentSession()
     }
 
     /** Entry point for `onSendToInference` payloads from other workbench modes. */
@@ -511,6 +538,7 @@ class InferenceViewModel(
                 it.copy(
                     input = prompt,
                     currentSourceLabel = sourceLabel ?: it.currentSourceLabel,
+                    pendingSourceLabel = sourceLabel,
                 )
             }
             return
@@ -519,6 +547,7 @@ class InferenceViewModel(
             it.copy(
                 input = prompt,
                 currentSourceLabel = sourceLabel ?: it.currentSourceLabel,
+                pendingSourceLabel = sourceLabel,
             )
         }
         sendCurrentInput()
@@ -692,7 +721,7 @@ class InferenceViewModel(
             id = nextMessageId++,
             role = ChatRole.USER,
             content = content,
-            sourceLabel = state.currentSourceLabel,
+            sourceLabel = state.pendingSourceLabel,
             attachmentName = attachment?.name,
         )
         val assistantId = nextMessageId++
@@ -701,6 +730,7 @@ class InferenceViewModel(
             it.copy(
                 input = "",
                 pendingAttachment = null,
+                pendingSourceLabel = null,
                 attachmentError = null,
                 messages = it.messages + userMessage + assistantMessage,
                 isStreaming = true,

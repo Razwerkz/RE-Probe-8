@@ -67,6 +67,8 @@ data class InferenceSessionSummary(
     val updatedAt: Long,
     val messageCount: Int,
     val preview: String,
+    val providerLabel: String? = null,
+    val selectedModelId: String? = null,
 )
 
 class InferenceHistoryStore(
@@ -229,6 +231,8 @@ fun StoredInferenceSession.summary(): InferenceSessionSummary {
         updatedAt = updatedAt,
         messageCount = messages.size,
         preview = if (preview.length <= 60) preview else preview.take(59) + "…",
+        providerLabel = providerLabel,
+        selectedModelId = selectedModelId,
     )
 }
 
