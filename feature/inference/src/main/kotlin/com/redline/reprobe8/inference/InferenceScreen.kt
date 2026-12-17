@@ -133,6 +133,7 @@ fun InferenceScreen(
     var currentMatchPosition by rememberSaveable { mutableStateOf(-1) }
     var showContextDialog by rememberSaveable { mutableStateOf(false) }
     var showPromptDialog by rememberSaveable { mutableStateOf(false) }
+    var showHistoryDialog by rememberSaveable { mutableStateOf(false) }
     var editingMessageId by rememberSaveable { mutableStateOf<Long?>(null) }
 
     val searchMatches = remember(state.messages, searchQuery) {
@@ -235,6 +236,7 @@ fun InferenceScreen(
             onNewSession = viewModel::newSession,
             onOpenContext = { showContextDialog = true },
             onOpenSystemPrompt = { showPromptDialog = true },
+            onOpenHistory = { showHistoryDialog = true },
             onToggleReasoningDefault = { viewModel.setShowReasoningByDefault(!state.showReasoningByDefault) },
             onCopyConversation = {
                 copyText(conversationToMarkdown(state.messages), "Conversation copied")
@@ -270,11 +272,6 @@ fun InferenceScreen(
                     searchOnlyMatches = false
                     currentMatchPosition = -1
                     autoFollow = true
-                    scope.launch {
-                        if (state.messages.isNotEmpty()) {
-                            listState.scrollToItem(state.messages.lastIndex, Int.MAX_VALUE)
-                        }
-                    }
                 },
             )
         }
@@ -427,6 +424,22 @@ fun InferenceScreen(
             onDismiss = { showPromptDialog = false },
         )
     }
+
+    if (showHistoryDialog) {
+        HistoryDialog(
+            state = state,
+            onDismiss = { showHistoryDialog = false },
+            onSaveCurrent = { viewModel.saveCurrentSession() },
+            onLoadSession = { id ->
+                viewModel.loadSession(id)
+                showHistoryDialog = false
+            },
+            onRenameSession = { id, title -> viewModel.renameSession(id, title) },
+            onDeleteSession = viewModel::deleteSession,
+            onClearAll = viewModel::clearAllSessions,
+            onDismissNotice = viewModel::dismissHistoryNotice,
+        )
+    }
 }
 
 @Composable
@@ -515,6 +528,7 @@ private fun InferenceControls(
     onNewSession: () -> Unit,
     onOpenContext: () -> Unit,
     onOpenSystemPrompt: () -> Unit,
+    onOpenHistory: () -> Unit,
     onToggleReasoningDefault: () -> Unit,
     onCopyConversation: () -> Unit,
     onToggleSearch: () -> Unit,
@@ -666,6 +680,12 @@ private fun InferenceControls(
                     contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp),
                 ) {
                     Text("SYSTEM PROMPT", style = MaterialTheme.typography.labelSmall, color = ReProbeColors.TextSecondary)
+                }
+                TextButton(
+                    onClick = onOpenHistory,
+                    contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp),
+                ) {
+                    Text("HISTORY", style = MaterialTheme.typography.labelSmall, color = ReProbeColors.TextSecondary)
                 }
                 TextButton(
                     onClick = onToggleReasoningDefault,
@@ -1783,6 +1803,238 @@ private fun SystemPromptDialog(
                     style = MaterialTheme.typography.labelSmall,
                     color = ReProbeColors.TextSecondary,
                 )
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = onDismiss) {
+                Text("CLOSE", style = MaterialTheme.typography.labelMedium)
+            }
+        },
+    )
+}
+
+@Composable
+private fun HistoryDialog(
+    state: InferenceUiState,
+    onDismiss: () -> Unit,
+    onSaveCurrent: () -> Unit,
+    onLoadSession: (String) -> Unit,
+    onRenameSession: (String, String) -> Unit,
+    onDeleteSession: (String) -> Unit,
+    onClearAll: () -> Unit,
+    onDismissNotice: () -> Unit,
+) {
+    var confirmClearAll by remember { mutableStateOf(false) }
+    var renamingSessionId by remember { mutableStateOf<String?>(null) }
+    var renameText by remember { mutableStateOf("") }
+    val formatter = remember { SimpleDateFormat("MMM d, HH:mm", Locale.getDefault()) }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = {
+            Text(text = "CONVERSATION HISTORY", style = MaterialTheme.typography.titleMedium)
+        },
+        text = {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(max = 420.dp)
+                    .verticalScroll(rememberScrollState()),
+            ) {
+                Text(
+                    text = "Local history only — conversations are stored in app-private storage on this device and are never uploaded.",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = ReProbeColors.TextSecondary,
+                )
+                Spacer(Modifier.height(4.dp))
+                Text(
+                    text = "Current: ${state.currentSessionTitle}",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = ReProbeColors.TextPrimary,
+                )
+                if (state.historyNotice != null) {
+                    Spacer(Modifier.height(4.dp))
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(
+                            text = state.historyNotice,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = ReProbeColors.Warning,
+                            modifier = Modifier.weight(1f),
+                        )
+                        TextButton(
+                            onClick = onDismissNotice,
+                            contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp),
+                        ) {
+                            Text("DISMISS", style = MaterialTheme.typography.labelSmall, color = ReProbeColors.TextSecondary)
+                        }
+                    }
+                }
+                Spacer(Modifier.height(6.dp))
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    OutlinedButton(
+                        onClick = onSaveCurrent,
+                        enabled = state.messages.isNotEmpty() && !state.isStreaming,
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                    ) {
+                        Text("SAVE CURRENT", style = MaterialTheme.typography.labelSmall)
+                    }
+                    Spacer(Modifier.weight(1f))
+                    TextButton(
+                        onClick = { confirmClearAll = true },
+                        enabled = state.sessionHistory.isNotEmpty() && !state.isStreaming,
+                        contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp),
+                    ) {
+                        Text("CLEAR ALL", style = MaterialTheme.typography.labelSmall, color = ReProbeColors.Danger)
+                    }
+                }
+                if (confirmClearAll) {
+                    Surface(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(vertical = 4.dp),
+                        shape = RoundedCornerShape(6.dp),
+                        color = ReProbeColors.Charcoal,
+                        border = BorderStroke(1.dp, ReProbeColors.Danger.copy(alpha = 0.6f)),
+                    ) {
+                        Column(modifier = Modifier.padding(8.dp)) {
+                            Text(
+                                text = "Clear all saved sessions? This cannot be undone.",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = ReProbeColors.TextPrimary,
+                            )
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                TextButton(
+                                    onClick = {
+                                        onClearAll()
+                                        confirmClearAll = false
+                                    },
+                                    contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp),
+                                ) {
+                                    Text("CONFIRM CLEAR", style = MaterialTheme.typography.labelSmall, color = ReProbeColors.Danger)
+                                }
+                                TextButton(
+                                    onClick = { confirmClearAll = false },
+                                    contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp),
+                                ) {
+                                    Text("CANCEL", style = MaterialTheme.typography.labelSmall, color = ReProbeColors.TextSecondary)
+                                }
+                            }
+                        }
+                    }
+                }
+                Spacer(Modifier.height(6.dp))
+                if (state.sessionHistory.isEmpty()) {
+                    Text(
+                        text = "No saved sessions yet.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = ReProbeColors.TextSecondary,
+                    )
+                } else {
+                    state.sessionHistory.forEach { session ->
+                        Surface(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(vertical = 3.dp),
+                            shape = RoundedCornerShape(6.dp),
+                            color = ReProbeColors.Charcoal,
+                            border = BorderStroke(1.dp, ReProbeColors.Border),
+                        ) {
+                            Column(modifier = Modifier.padding(8.dp)) {
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Text(
+                                        text = session.title,
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = ReProbeColors.TextPrimary,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.weight(1f),
+                                    )
+                                    if (session.id == state.currentSessionId) {
+                                        Text(
+                                            text = "CURRENT",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = ReProbeColors.Crimson,
+                                        )
+                                    }
+                                }
+                                Spacer(Modifier.height(2.dp))
+                                Text(
+                                    text = "${formatter.format(Date(session.updatedAt))} · ${session.messageCount} messages",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = ReProbeColors.TextSecondary,
+                                )
+                                if (session.preview.isNotBlank()) {
+                                    Text(
+                                        text = session.preview,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = ReProbeColors.TextSecondary,
+                                        maxLines = 2,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
+                                if (renamingSessionId == session.id) {
+                                    Spacer(Modifier.height(4.dp))
+                                    OutlinedTextField(
+                                        value = renameText,
+                                        onValueChange = { renameText = it },
+                                        modifier = Modifier.fillMaxWidth(),
+                                        singleLine = true,
+                                        textStyle = MaterialTheme.typography.bodySmall,
+                                    )
+                                    Row(verticalAlignment = Alignment.CenterVertically) {
+                                        TextButton(
+                                            onClick = {
+                                                val trimmed = renameText.trim()
+                                                if (trimmed.isNotEmpty()) {
+                                                    onRenameSession(session.id, trimmed)
+                                                    renamingSessionId = null
+                                                }
+                                            },
+                                            enabled = renameText.isNotBlank(),
+                                            contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp),
+                                        ) {
+                                            Text("SAVE NAME", style = MaterialTheme.typography.labelSmall, color = ReProbeColors.Crimson)
+                                        }
+                                        TextButton(
+                                            onClick = { renamingSessionId = null },
+                                            contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp),
+                                        ) {
+                                            Text("CANCEL", style = MaterialTheme.typography.labelSmall, color = ReProbeColors.TextSecondary)
+                                        }
+                                    }
+                                } else {
+                                    Row(verticalAlignment = Alignment.CenterVertically) {
+                                        TextButton(
+                                            onClick = { onLoadSession(session.id) },
+                                            enabled = !state.isStreaming,
+                                            contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp),
+                                        ) {
+                                            Text("LOAD", style = MaterialTheme.typography.labelSmall, color = ReProbeColors.Crimson)
+                                        }
+                                        TextButton(
+                                            onClick = {
+                                                renamingSessionId = session.id
+                                                renameText = session.title
+                                            },
+                                            enabled = !state.isStreaming,
+                                            contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp),
+                                        ) {
+                                            Text("RENAME", style = MaterialTheme.typography.labelSmall, color = ReProbeColors.TextSecondary)
+                                        }
+                                        Spacer(Modifier.weight(1f))
+                                        TextButton(
+                                            onClick = { onDeleteSession(session.id) },
+                                            enabled = !state.isStreaming,
+                                            contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp),
+                                        ) {
+                                            Text("DELETE", style = MaterialTheme.typography.labelSmall, color = ReProbeColors.Danger)
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
             }
         },
         confirmButton = {

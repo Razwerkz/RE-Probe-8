@@ -16,6 +16,6 @@ class CameraPlugin : ProbePlugin {
 
     @Composable
     override fun Content(onSendToInference: (String) -> Unit) {
-        CameraScreen()
+        CameraScreen(onSendToInference = onSendToInference)
     }
 }

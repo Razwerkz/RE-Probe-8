@@ -17,6 +17,20 @@ class CameraModelsTest {
     }
 
     @Test
+    fun `camera ocr barcode report includes recognized text and barcodes`() {
+        val report = buildCameraOcrReport("HELLO world", listOf("12345", "https://example.test"))
+
+        assertTrue(report.contains("CAMERA OCR / BARCODE"))
+        assertTrue(report.contains("HELLO world"))
+        assertTrue(report.contains("12345"))
+        assertTrue(report.contains("https://example.test"))
+
+        val empty = buildCameraOcrReport("", emptyList())
+        assertTrue(empty.contains("No text recognized"))
+        assertTrue(empty.contains("None detected"))
+    }
+
+    @Test
     fun `frame throttle enforces minimum interval`() {
         val gate = FrameThrottle(minIntervalMs = 100L)
         assertTrue(gate.shouldProcess(1_000L))

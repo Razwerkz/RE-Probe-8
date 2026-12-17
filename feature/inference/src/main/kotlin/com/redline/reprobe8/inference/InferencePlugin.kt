@@ -2,7 +2,11 @@ package com.redline.reprobe8.inference
 
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
+import androidx.compose.ui.platform.LocalContext
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.viewmodel.compose.viewModel
+import java.io.File
 import com.redline.reprobe8.llm.DEFAULT_LLM_BASE_URL
 import com.redline.reprobe8.llm.LlmClientApi
 import com.redline.reprobe8.llm.LlmProviderInfo
@@ -62,6 +66,14 @@ class InferencePlugin(
         val serverStatus by serverStatusFlow.collectAsStateWithLifecycle()
         val providerInfo by providerInfoFlow.collectAsStateWithLifecycle()
         val llmBaseUrl by baseUrlFlow.collectAsStateWithLifecycle()
+        val context = LocalContext.current.applicationContext
+        val historyStore = remember(context) {
+            InferenceHistoryStore(File(context.filesDir, "inference_history.json"))
+        }
+        val viewModel: InferenceViewModel = viewModel(
+            key = "inference",
+            factory = InferenceViewModel.factory(client = client, historyStore = historyStore),
+        )
         InferenceScreen(
             client = client,
             serverStatus = serverStatus,
@@ -73,6 +85,7 @@ class InferencePlugin(
             initialSourceLabel = pendingSource,
             onPromptConsumed = { InferencePromptRelay.consume() },
             onSendToInference = onSendToInference,
+            viewModel = viewModel,
         )
     }
 }

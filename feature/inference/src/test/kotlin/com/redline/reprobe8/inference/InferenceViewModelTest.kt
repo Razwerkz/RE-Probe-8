@@ -993,6 +993,280 @@ class InferenceViewModelTest {
             assertFalse(viewModel.uiState.value.isReasoningExpanded(secondId))
         }
 
+    @Test
+    fun `attachment validation sets readable error and send includes attached text label`() =
+        runTest(testDispatcher) {
+            val client = FakeLlmClient().apply {
+                streamFactory = {
+                    flowOf(
+                        ChatStreamEvent.ContentDelta("done"),
+                        ChatStreamEvent.Completed(
+                            finishReason = "stop",
+                            contentChars = 4,
+                            reasoningChars = 0,
+                            truncated = false,
+                        ),
+                    )
+                }
+            }
+            val viewModel = InferenceViewModel(client)
+            advanceUntilIdle()
+
+            viewModel.attachTextFile("notes.txt", "hello attached".toByteArray())
+            assertEquals("notes.txt", viewModel.uiState.value.pendingAttachment?.name)
+            assertNull(viewModel.uiState.value.attachmentError)
+
+            viewModel.sendMessage("Analyze")
+            advanceUntilIdle()
+
+            val state = viewModel.uiState.value
+            val user = state.messages.first()
+            assertTrue(user.content.contains("Analyze"))
+            assertTrue(user.content.contains("Attached: notes.txt"))
+            assertTrue(user.content.contains("hello attached"))
+            assertEquals("notes.txt", user.attachmentName)
+            assertNull(state.pendingAttachment)
+            assertEquals(user.content, client.requests.single().messages.last().content)
+
+            viewModel.attachTextFile("blob.bin", byteArrayOf(0x00, 0x01, 0x02))
+            assertNull(viewModel.uiState.value.pendingAttachment)
+            assertTrue(viewModel.uiState.value.attachmentError!!.contains("binary"))
+        }
+
+    @Test
+    fun `attachment only message can be sent without composer text`() = runTest(testDispatcher) {
+        val client = FakeLlmClient().apply {
+            streamFactory = {
+                flowOf(
+                    ChatStreamEvent.ContentDelta("ok"),
+                    ChatStreamEvent.Completed(
+                        finishReason = "stop",
+                        contentChars = 2,
+                        reasoningChars = 0,
+                        truncated = false,
+                    ),
+                )
+            }
+        }
+        val viewModel = InferenceViewModel(client)
+        advanceUntilIdle()
+        viewModel.attachTextFile("data.json", """{"a":1}""".toByteArray())
+
+        viewModel.sendMessage("   ")
+        advanceUntilIdle()
+
+        val user = viewModel.uiState.value.messages.first()
+        assertTrue(user.content.startsWith("Attached: data.json"))
+        assertEquals(1, client.requests.size)
+    }
+
+    @Test
+    fun `source handoff labels prompt metadata without changing text and new session clears it`() =
+        runTest(testDispatcher) {
+            val client = FakeLlmClient().apply {
+                streamFactory = {
+                    flowOf(
+                        ChatStreamEvent.ContentDelta("ok"),
+                        ChatStreamEvent.Completed(
+                            finishReason = "stop",
+                            contentChars = 2,
+                            reasoningChars = 0,
+                            truncated = false,
+                        ),
+                    )
+                }
+            }
+            val viewModel = InferenceViewModel(client)
+            advanceUntilIdle()
+
+            viewModel.consumeInitialPrompt("RAW PROBE REPORT", "Network probe")
+            advanceUntilIdle()
+
+            var state = viewModel.uiState.value
+            assertEquals("Network probe", state.currentSourceLabel)
+            assertEquals("Network probe", state.messages.first().sourceLabel)
+            assertEquals("RAW PROBE REPORT", client.requests.single().messages.last().content)
+            val suggestions = sourceFollowUpSuggestions(state.currentSourceLabel)
+            assertEquals(3, suggestions.size)
+            viewModel.applyPromptTemplate(suggestions.first())
+            assertEquals(suggestions.first().body, viewModel.uiState.value.input)
+            assertEquals(1, client.requests.size)
+
+            viewModel.newSession()
+            assertNull(viewModel.uiState.value.currentSourceLabel)
+            viewModel.sendMessage("manual")
+            advanceUntilIdle()
+            state = viewModel.uiState.value
+            assertNull(state.messages.first().sourceLabel)
+        }
+
+    @Test
+    fun `pinned context survives trimming and removed messages are omitted from requests`() =
+        runTest(testDispatcher) {
+            var call = 0
+            val client = FakeLlmClient().apply {
+                streamFactory = {
+                    call += 1
+                    flowOf(
+                        ChatStreamEvent.ContentDelta("ok$call"),
+                        ChatStreamEvent.Completed(
+                            finishReason = "stop",
+                            contentChars = 3,
+                            reasoningChars = 0,
+                            truncated = false,
+                        ),
+                    )
+                }
+            }
+            val viewModel = InferenceViewModel(client)
+            advanceUntilIdle()
+            viewModel.selectModel("gemma-4-E4B-it-Q4_0")
+            viewModel.sendMessage("PINNED " + "p".repeat(3800))
+            advanceUntilIdle()
+            val pinnedUser = viewModel.uiState.value.messages.first { it.role == ChatRole.USER }
+            viewModel.togglePinned(pinnedUser.id)
+            assertTrue(pinnedUser.id in viewModel.uiState.value.pinnedMessageIds)
+
+            for (i in 0 until 10) {
+                viewModel.sendMessage("turn$i " + "a".repeat(3000))
+                advanceUntilIdle()
+            }
+            val lastRequest = client.requests.last()
+            assertTrue(lastRequest.messages.any { it.content.startsWith("PINNED ") })
+            assertFalse(lastRequest.messages.any { it.content.startsWith("turn0 ") })
+
+            val lastUser = viewModel.uiState.value.messages.last { it.role == ChatRole.USER }
+            viewModel.removeFromContext(lastUser.id)
+            assertTrue(lastUser.id in viewModel.uiState.value.excludedMessageIds)
+            viewModel.sendMessage("after exclusion")
+            advanceUntilIdle()
+            val afterExclusion = client.requests.last()
+            assertFalse(afterExclusion.messages.any { it.content == lastUser.content })
+
+            viewModel.restoreToContext(lastUser.id)
+            assertFalse(lastUser.id in viewModel.uiState.value.excludedMessageIds)
+
+            viewModel.removeFromContext(lastUser.id)
+            viewModel.togglePinned(lastUser.id)
+            assertTrue(lastUser.id in viewModel.uiState.value.pinnedMessageIds)
+            assertFalse(lastUser.id in viewModel.uiState.value.excludedMessageIds)
+        }
+
+    @Test
+    fun `history auto saves restores session metadata and supports rename delete clear all`() =
+        runTest(testDispatcher) {
+            val file = java.io.File.createTempFile("reprobe8-vm-history", ".json").also { it.delete() }
+            try {
+                val store = InferenceHistoryStore(file)
+                var now = 10_000L
+                val client = FakeLlmClient().apply {
+                    streamFactory = {
+                        flowOf(
+                            ChatStreamEvent.ContentDelta("answer"),
+                            ChatStreamEvent.Completed(
+                                finishReason = "stop",
+                                contentChars = 6,
+                                reasoningChars = 0,
+                                truncated = false,
+                            ),
+                        )
+                    }
+                }
+                val viewModel = InferenceViewModel(
+                    client = client,
+                    historyStore = store,
+                    clock = { now },
+                    ioDispatcher = testDispatcher,
+                )
+                advanceUntilIdle()
+                viewModel.selectModel("gemma-4-E4B-it-Q4_0")
+                viewModel.setSystemPromptPreset("report")
+                viewModel.setCustomSystemPrompt("custom")
+                viewModel.setShowReasoningByDefault(false)
+                viewModel.sendMessage("Hello history")
+                advanceUntilIdle()
+
+                val firstState = viewModel.uiState.value
+                val sessionId = firstState.currentSessionId
+                assertTrue(sessionId != null)
+                assertEquals(1, firstState.sessionHistory.size)
+                assertTrue(firstState.currentSessionTitle.startsWith("Hello history"))
+
+                now = 15_000L
+                val assistantId = firstState.messages.last().id
+                val userId = firstState.messages.first().id
+                viewModel.toggleMessageReasoning(assistantId)
+                viewModel.togglePinned(userId)
+                advanceUntilIdle()
+
+                viewModel.newSession()
+                advanceUntilIdle()
+                assertTrue(viewModel.uiState.value.messages.isEmpty())
+
+                viewModel.loadSession(sessionId!!)
+                advanceUntilIdle()
+                val restored = viewModel.uiState.value
+                assertEquals(2, restored.messages.size)
+                assertEquals("Hello history", restored.messages.first().content)
+                assertEquals("answer", restored.messages.last().content)
+                assertEquals("gemma-4-E4B-it-Q4_0", restored.selectedModelId)
+                assertEquals("report", restored.systemPromptPresetId)
+                assertEquals("custom", restored.customSystemPrompt)
+                assertFalse(restored.showReasoningByDefault)
+                assertTrue(restored.isReasoningExpanded(assistantId))
+                assertEquals(true, restored.reasoningExpandedById[assistantId])
+                assertTrue(userId in restored.pinnedMessageIds)
+                assertEquals(sessionId, restored.currentSessionId)
+
+                val stored = store.load().sessions.single()
+                assertEquals("Hello history", stored.messages.first().content)
+                assertTrue(stored.createdAt > 0)
+                assertTrue(stored.updatedAt >= stored.createdAt)
+
+                viewModel.renameSession(sessionId, "  Renamed audit  ")
+                advanceUntilIdle()
+                assertEquals("Renamed audit", viewModel.uiState.value.sessionHistory.single().title)
+                assertEquals("Renamed audit", store.load().sessions.single().title)
+
+                viewModel.deleteSession(sessionId)
+                advanceUntilIdle()
+                assertTrue(viewModel.uiState.value.sessionHistory.isEmpty())
+                assertTrue(store.load().sessions.isEmpty())
+                assertNull(viewModel.uiState.value.currentSessionId)
+
+                viewModel.sendMessage("Second session")
+                advanceUntilIdle()
+                viewModel.saveCurrentSession()
+                advanceUntilIdle()
+                assertTrue(store.load().sessions.isNotEmpty())
+
+                viewModel.clearAllSessions()
+                advanceUntilIdle()
+                assertTrue(viewModel.uiState.value.sessionHistory.isEmpty())
+                assertTrue(store.load().sessions.isEmpty())
+            } finally {
+                file.delete()
+            }
+        }
+
+    @Test
+    fun `corrupted saved history surfaces a notice without crashing`() = runTest(testDispatcher) {
+        val file = java.io.File.createTempFile("reprobe8-vm-corrupt", ".json")
+        try {
+            file.writeText("{broken json")
+            val viewModel = InferenceViewModel(
+                client = FakeLlmClient(),
+                historyStore = InferenceHistoryStore(file),
+                ioDispatcher = testDispatcher,
+            )
+            advanceUntilIdle()
+            assertTrue(viewModel.uiState.value.historyNotice != null)
+            assertTrue(viewModel.uiState.value.sessionHistory.isEmpty())
+        } finally {
+            file.delete()
+        }
+    }
+
     private class FakeLlmClient : LlmClientApi {
         override var providerInfo: LlmProviderInfo = LOCAL_LLM_PROVIDER_INFO
         var providerFlow: Flow<LlmProviderInfo>? = null

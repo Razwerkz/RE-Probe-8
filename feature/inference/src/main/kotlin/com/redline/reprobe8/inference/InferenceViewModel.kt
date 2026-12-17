@@ -18,13 +18,19 @@ import com.redline.reprobe8.llm.LlmModel
 import com.redline.reprobe8.llm.LlmProviderInfo
 import com.redline.reprobe8.llm.isGeminiNano
 import com.redline.reprobe8.llm.isBelowRecommendedTokenFloor
+import java.util.UUID
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 
 val MAX_TOKEN_OPTIONS: List<Int> = listOf(64, 512, 1024, 2048)
 
@@ -66,6 +72,10 @@ data class InferenceUiState(
     val pinnedMessageIds: Set<Long> = emptySet(),
     val excludedMessageIds: Set<Long> = emptySet(),
     val currentSourceLabel: String? = null,
+    val sessionHistory: List<InferenceSessionSummary> = emptyList(),
+    val currentSessionId: String? = null,
+    val currentSessionTitle: String = "New session",
+    val historyNotice: String? = null,
 ) {
     val selectedModel: LlmModel
         get() = models.firstOrNull { it.id == selectedModelId } ?: LlmModel(selectedModelId)
@@ -119,7 +129,9 @@ private fun defaultModelsFor(providerInfo: LlmProviderInfo): List<LlmModel> =
 
 class InferenceViewModel(
     private val client: LlmClientApi,
+    private val historyStore: InferenceHistoryStore? = null,
     private val clock: () -> Long = { System.currentTimeMillis() },
+    private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
 ) : ViewModel() {
 
     private val initialModels: List<LlmModel> = defaultModelsFor(client.providerInfo)
@@ -136,10 +148,190 @@ class InferenceViewModel(
     private var streamJob: Job? = null
     private var activeAssistantId: Long? = null
     private var streamStartedAtMs: Long = 0L
+    private var storedSessions: List<StoredInferenceSession> = emptyList()
+    private var currentSessionId: String? = null
+    private var historyRevision: Long = 0L
+    private val historyMutex = Mutex()
 
     init {
         refreshModels()
         observeProviderInfo()
+        loadHistory()
+    }
+
+    private fun loadHistory() {
+        val store = historyStore ?: return
+        viewModelScope.launch {
+            val result = withContext(ioDispatcher) { store.load() }
+            storedSessions = result.sessions.sortedByDescending { it.updatedAt }
+            val notice = when (result.issue) {
+                HistoryLoadIssue.CORRUPTED -> "Saved conversation history was unreadable and was reset."
+                HistoryLoadIssue.VERSION_MISMATCH -> "Saved conversation history used an unsupported version and was ignored."
+                null -> null
+            }
+            _uiState.update { state ->
+                state.copy(
+                    sessionHistory = storedSessions.map { it.summary() },
+                    historyNotice = notice,
+                )
+            }
+        }
+    }
+
+    fun dismissHistoryNotice() {
+        _uiState.update { it.copy(historyNotice = null) }
+    }
+
+    fun saveCurrentSession() {
+        persistCurrentSession()
+    }
+
+    private fun persistCurrentSession() {
+        val state = _uiState.value
+        if (state.messages.isEmpty()) return
+        val now = clock()
+        val sessionId = currentSessionId ?: UUID.randomUUID().toString().also { currentSessionId = it }
+        val existing = storedSessions.firstOrNull { it.id == sessionId }
+        val stored = StoredInferenceSession(
+            id = sessionId,
+            title = existing?.title?.takeIf { it.isNotBlank() } ?: autoSessionTitle(state.messages),
+            createdAt = existing?.createdAt ?: now,
+            updatedAt = now,
+            selectedModelId = state.selectedModelId,
+            providerId = state.providerInfo.id,
+            providerLabel = state.providerInfo.label,
+            systemPromptPresetId = state.systemPromptPresetId,
+            customSystemPrompt = state.customSystemPrompt,
+            showReasoningByDefault = state.showReasoningByDefault,
+            pinnedMessageIds = state.pinnedMessageIds.toList(),
+            excludedMessageIds = state.excludedMessageIds.toList(),
+            reasoningExpandedById = state.reasoningExpandedById.mapKeys { it.key.toString() },
+            sourceLabel = state.currentSourceLabel,
+            messages = state.messages.map { it.toStored() },
+        )
+        storedSessions = (storedSessions.filterNot { it.id == sessionId } + stored)
+            .sortedByDescending { it.updatedAt }
+        historyRevision += 1
+        _uiState.update { current ->
+            current.copy(
+                sessionHistory = storedSessions.map { it.summary() },
+                currentSessionId = sessionId,
+                currentSessionTitle = stored.title,
+            )
+        }
+        val store = historyStore ?: return
+        val snapshot = storedSessions
+        val revision = historyRevision
+        viewModelScope.launch {
+            historyMutex.withLock {
+                val saved = withContext(ioDispatcher) { store.save(snapshot) }
+                if (revision == historyRevision) {
+                    storedSessions = saved
+                    _uiState.update { current ->
+                        current.copy(sessionHistory = saved.map { it.summary() })
+                    }
+                }
+            }
+        }
+    }
+
+    fun loadSession(sessionId: String) {
+        if (_uiState.value.isStreaming) return
+        val stored = storedSessions.firstOrNull { it.id == sessionId } ?: return
+        val restoredMessages = stored.messages.map { it.toUi() }
+        val restoredIds = restoredMessages.map { it.id }.toSet()
+        nextMessageId = (restoredMessages.maxOfOrNull { it.id } ?: 0L) + 1L
+        currentSessionId = stored.id
+        _uiState.update { state ->
+            state.copy(
+                input = "",
+                pendingAttachment = null,
+                attachmentError = null,
+                messages = restoredMessages,
+                isStreaming = false,
+                loadingModelId = null,
+                selectedModelId = stored.selectedModelId?.takeIf { it.isNotBlank() } ?: state.selectedModelId,
+                systemPromptPresetId = stored.systemPromptPresetId
+                    .takeIf { id -> SYSTEM_PROMPT_PRESETS.any { it.id == id } }
+                    ?: DEFAULT_SYSTEM_PROMPT_PRESET_ID,
+                customSystemPrompt = stored.customSystemPrompt,
+                showReasoningByDefault = stored.showReasoningByDefault,
+                reasoningExpandedById = stored.reasoningExpandedById
+                    .mapNotNull { (key, value) -> key.toLongOrNull()?.let { it to value } }
+                    .toMap()
+                    .filterKeys { it in restoredIds },
+                pinnedMessageIds = stored.pinnedMessageIds.filter { it in restoredIds }.toSet(),
+                excludedMessageIds = stored.excludedMessageIds.filter { it in restoredIds }.toSet(),
+                currentSourceLabel = stored.sourceLabel,
+                currentSessionId = stored.id,
+                currentSessionTitle = stored.title,
+            )
+        }
+    }
+
+    fun renameSession(sessionId: String, title: String) {
+        val trimmed = title.trim()
+        if (trimmed.isEmpty()) return
+        if (storedSessions.none { it.id == sessionId }) return
+        storedSessions = storedSessions.map { session ->
+            if (session.id == sessionId) session.copy(title = trimmed) else session
+        }
+        historyRevision += 1
+        _uiState.update { state ->
+            state.copy(
+                sessionHistory = storedSessions.map { it.summary() },
+                currentSessionTitle = if (currentSessionId == sessionId) trimmed else state.currentSessionTitle,
+            )
+        }
+        saveSessionsToDisk(storedSessions)
+    }
+
+    fun deleteSession(sessionId: String) {
+        if (storedSessions.none { it.id == sessionId }) return
+        storedSessions = storedSessions.filterNot { it.id == sessionId }
+        val deletingCurrent = currentSessionId == sessionId
+        if (deletingCurrent) currentSessionId = null
+        historyRevision += 1
+        _uiState.update { state ->
+            state.copy(
+                sessionHistory = storedSessions.map { it.summary() },
+                currentSessionId = if (state.currentSessionId == sessionId) null else state.currentSessionId,
+                currentSessionTitle = if (deletingCurrent) "New session" else state.currentSessionTitle,
+            )
+        }
+        saveSessionsToDisk(storedSessions)
+    }
+
+    fun clearAllSessions() {
+        storedSessions = emptyList()
+        currentSessionId = null
+        historyRevision += 1
+        _uiState.update { state ->
+            state.copy(
+                sessionHistory = emptyList(),
+                currentSessionId = null,
+                currentSessionTitle = "New session",
+                historyNotice = null,
+            )
+        }
+        saveSessionsToDisk(emptyList())
+    }
+
+    private fun saveSessionsToDisk(sessions: List<StoredInferenceSession>) {
+        val store = historyStore ?: return
+        val snapshot = sessions
+        val revision = historyRevision
+        viewModelScope.launch {
+            historyMutex.withLock {
+                val saved = withContext(ioDispatcher) { store.save(snapshot) }
+                if (revision == historyRevision) {
+                    storedSessions = saved
+                    _uiState.update { current ->
+                        current.copy(sessionHistory = saved.map { it.summary() })
+                    }
+                }
+            }
+        }
     }
 
     private fun observeProviderInfo() {
@@ -282,14 +474,17 @@ class InferenceViewModel(
                 },
             )
         }
+        persistCurrentSession()
         refreshModels()
     }
 
     /** Starts a fresh conversation, cancelling generation and clearing context. */
     fun newSession() {
+        persistCurrentSession()
         activeAssistantId = null
         streamJob?.cancel()
         streamJob = null
+        currentSessionId = null
         _uiState.update { state ->
             state.copy(
                 input = "",
@@ -302,6 +497,8 @@ class InferenceViewModel(
                 pinnedMessageIds = emptySet(),
                 excludedMessageIds = emptySet(),
                 currentSourceLabel = null,
+                currentSessionId = null,
+                currentSessionTitle = "New session",
             )
         }
     }
@@ -363,6 +560,7 @@ class InferenceViewModel(
                 reasoningExpandedById = state.reasoningExpandedById - messageId,
             )
         }
+        persistCurrentSession()
     }
 
     fun regenerateAssistant(messageId: Long) {
@@ -423,6 +621,7 @@ class InferenceViewModel(
                 )
             }
         }
+        persistCurrentSession()
     }
 
     fun removeFromContext(messageId: Long) {
@@ -435,23 +634,23 @@ class InferenceViewModel(
                 pinnedMessageIds = current.pinnedMessageIds - messageId,
             )
         }
+        persistCurrentSession()
     }
 
     fun restoreToContext(messageId: Long) {
         val state = _uiState.value
         if (state.isStreaming) return
+        if (messageId !in state.excludedMessageIds || state.messages.none { it.id == messageId }) return
         _uiState.update { current ->
-            if (messageId in current.excludedMessageIds && current.messages.any { it.id == messageId }) {
-                current.copy(excludedMessageIds = current.excludedMessageIds - messageId)
-            } else {
-                current
-            }
+            current.copy(excludedMessageIds = current.excludedMessageIds - messageId)
         }
+        persistCurrentSession()
     }
 
     fun setSystemPromptPreset(presetId: String) {
         if (SYSTEM_PROMPT_PRESETS.none { it.id == presetId }) return
         _uiState.update { it.copy(systemPromptPresetId = presetId) }
+        persistCurrentSession()
     }
 
     fun setCustomSystemPrompt(text: String) {
@@ -460,6 +659,7 @@ class InferenceViewModel(
 
     fun setShowReasoningByDefault(enabled: Boolean) {
         _uiState.update { it.copy(showReasoningByDefault = enabled) }
+        persistCurrentSession()
     }
 
     fun toggleMessageReasoning(messageId: Long) {
@@ -469,6 +669,7 @@ class InferenceViewModel(
         _uiState.update {
             it.copy(reasoningExpandedById = it.reasoningExpandedById + (messageId to !currentExpanded))
         }
+        persistCurrentSession()
     }
 
     private fun newAssistantPlaceholder(assistantId: Long, state: InferenceUiState): ChatUiMessage =
@@ -597,6 +798,7 @@ class InferenceViewModel(
                                     },
                                 )
                             }
+                            persistCurrentSession()
                         }
                     }
                 }
@@ -628,6 +830,7 @@ class InferenceViewModel(
                             state
                         }
                     }
+                    persistCurrentSession()
                 }
             } catch (cancelled: CancellationException) {
                 throw cancelled
@@ -657,6 +860,7 @@ class InferenceViewModel(
                             },
                         )
                     }
+                    persistCurrentSession()
                 }
             }
         }
@@ -674,8 +878,11 @@ class InferenceViewModel(
     }
 
     companion object {
-        fun factory(client: LlmClientApi): ViewModelProvider.Factory = viewModelFactory {
-            initializer { InferenceViewModel(client) }
+        fun factory(
+            client: LlmClientApi,
+            historyStore: InferenceHistoryStore? = null,
+        ): ViewModelProvider.Factory = viewModelFactory {
+            initializer { InferenceViewModel(client = client, historyStore = historyStore) }
         }
     }
 }

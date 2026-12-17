@@ -12,6 +12,18 @@ enum class CameraLens(val label: String) {
     FRONT("FRONT"),
 }
 
+fun buildCameraOcrReport(ocrText: String, barcodeValues: List<String>): String = buildString {
+    appendLine("CAMERA OCR / BARCODE")
+    appendLine("TEXT:")
+    appendLine(ocrText.trim().ifEmpty { "No text recognized." })
+    appendLine("BARCODES:")
+    if (barcodeValues.isEmpty()) {
+        appendLine("None detected.")
+    } else {
+        barcodeValues.forEach { value -> appendLine("- ${value.trim()}") }
+    }
+}.trimEnd()
+
 class FrameThrottle(private val minIntervalMs: Long) {
     private var lastProcessedAt: Long? = null
 

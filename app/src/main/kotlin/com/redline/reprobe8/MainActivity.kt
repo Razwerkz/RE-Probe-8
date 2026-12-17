@@ -202,11 +202,6 @@ fun ReProbeApp(isUnfolded: Boolean) {
     val selectedPlugin = selectedModeName?.let { modeName ->
         ProbeMode.entries.firstOrNull { it.name == modeName }?.let { pluginsByMode[it] }
     }
-    val sendToInference: (String) -> Unit = { prompt ->
-        InferencePromptRelay.submit(prompt)
-        selectedModeName = ProbeMode.INFERENCE.name
-    }
-
     when (val plugin = selectedPlugin) {
         null -> HomeGridScreen(
             plugins = plugins,
@@ -226,7 +221,10 @@ fun ReProbeApp(isUnfolded: Boolean) {
             plugin = plugin,
             isUnfolded = isUnfolded,
             onBack = { selectedModeName = null },
-            onSendToInference = sendToInference,
+            onSendToInference = { prompt ->
+                InferencePromptRelay.submit(prompt, inferenceSourceLabel(plugin.mode))
+                selectedModeName = ProbeMode.INFERENCE.name
+            },
         )
     }
 

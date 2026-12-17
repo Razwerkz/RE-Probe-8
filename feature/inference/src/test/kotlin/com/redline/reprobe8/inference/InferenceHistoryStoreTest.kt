@@ -1,0 +1,185 @@
+package com.redline.reprobe8.inference
+
+import java.io.File
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Rule
+import org.junit.Test
+import org.junit.rules.TemporaryFolder
+
+class InferenceHistoryStoreTest {
+
+    @Rule
+    @JvmField
+    val tempFolder = TemporaryFolder()
+
+    private fun store(
+        maxBytes: Int = MAX_HISTORY_FILE_BYTES,
+        maxSessions: Int = MAX_STORED_SESSIONS,
+    ): InferenceHistoryStore {
+        return InferenceHistoryStore(
+            file = File(tempFolder.root, "inference_history.json"),
+            maxBytes = maxBytes,
+            maxSessions = maxSessions,
+        )
+    }
+
+    @Test
+    fun `save and load round trip sessions messages metadata and timestamps`() {
+        val store = store()
+        val session = StoredInferenceSession(
+            id = "s1",
+            title = "Audit",
+            createdAt = 100L,
+            updatedAt = 200L,
+            selectedModelId = "gemma-4-E4B-it-Q4_0",
+            providerId = "local-server",
+            providerLabel = "Local server (llama.cpp)",
+            systemPromptPresetId = "report",
+            customSystemPrompt = "custom instruction",
+            showReasoningByDefault = false,
+            pinnedMessageIds = listOf(1L),
+            excludedMessageIds = listOf(2L),
+            reasoningExpandedById = mapOf("3" to true),
+            sourceLabel = "Network probe",
+            messages = listOf(
+                StoredChatMessage(
+                    id = 1L,
+                    role = "USER",
+                    content = "Hello",
+                    sourceLabel = "Network probe",
+                    attachmentName = "notes.txt",
+                ),
+                StoredChatMessage(
+                    id = 3L,
+                    role = "ASSISTANT",
+                    content = "Answer",
+                    reasoning = "Think",
+                    truncated = true,
+                    suggestedMaxTokens = 1024,
+                    providerLabel = "Local server (llama.cpp)",
+                    actualModelId = "Qwen3.5-4B-IQ4_NL",
+                    fallbackUsed = true,
+                    statsElapsedMs = 2_000L,
+                    statsOutputTokens = 10,
+                    statsTokensPerSecond = 5.0,
+                ),
+            ),
+        )
+
+        val saved = store.save(listOf(session))
+
+        assertEquals(listOf(session), saved)
+        val loaded = store.load()
+        assertNull(loaded.issue)
+        assertEquals(listOf(session), loaded.sessions)
+        val summary = loaded.sessions.single().summary()
+        assertEquals("s1", summary.id)
+        assertEquals("Audit", summary.title)
+        assertEquals(2, summary.messageCount)
+        assertTrue(summary.preview.contains("Answer"))
+    }
+
+    @Test
+    fun `chat ui messages convert to stored form and back preserving fields`() {
+        val message = ChatUiMessage(
+            id = 7L,
+            role = ChatRole.ASSISTANT,
+            content = "Answer",
+            reasoning = "Reasoning",
+            truncated = true,
+            suggestedMaxTokens = 512,
+            stopped = true,
+            error = "boom",
+            providerLabel = "Provider",
+            actualModelId = "model",
+            fallbackUsed = true,
+            sourceLabel = "Source",
+            attachmentName = "file.txt",
+            stats = GenerationStats(1_500L, 12, 8.0),
+        )
+
+        assertEquals(message, message.toStored().toUi())
+    }
+
+    @Test
+    fun `missing corrupted and version mismatched files are handled safely`() {
+        val store = store()
+        assertTrue(store.load().sessions.isEmpty())
+        assertNull(store.load().issue)
+
+        val file = File(tempFolder.root, "inference_history.json")
+        file.writeText("{not valid json")
+        val corrupted = store.load()
+        assertTrue(corrupted.sessions.isEmpty())
+        assertEquals(HistoryLoadIssue.CORRUPTED, corrupted.issue)
+
+        file.writeText("""{"version":99,"sessions":[]}""")
+        val versionMismatch = store.load()
+        assertTrue(versionMismatch.sessions.isEmpty())
+        assertEquals(HistoryLoadIssue.VERSION_MISMATCH, versionMismatch.issue)
+    }
+
+    @Test
+    fun `save enforces session cap keeping most recently updated sessions`() {
+        val store = store(maxSessions = 3)
+        val sessions = (1..5).map { index ->
+            StoredInferenceSession(
+                id = "s$index",
+                title = "T$index",
+                createdAt = index.toLong(),
+                updatedAt = index.toLong(),
+                messages = listOf(StoredChatMessage(id = 1L, role = "USER", content = "m$index")),
+            )
+        }
+
+        val saved = store.save(sessions)
+
+        assertEquals(listOf("s5", "s4", "s3"), saved.map { it.id })
+        assertEquals(saved, store.load().sessions)
+    }
+
+    @Test
+    fun `save enforces byte cap by trimming stored history`() {
+        val store = store(maxBytes = 2_000, maxSessions = 10)
+        val big = StoredInferenceSession(
+            id = "big",
+            title = "Big",
+            createdAt = 1L,
+            updatedAt = 2L,
+            messages = (1..5).map { index ->
+                StoredChatMessage(id = index.toLong(), role = "USER", content = "x".repeat(400))
+            },
+        )
+
+        val saved = store.save(listOf(big))
+
+        assertTrue(saved.isNotEmpty())
+        val storedMessages = saved.single().messages
+        assertTrue(storedMessages.size < 5 || storedMessages.single().content.length < 400)
+        val file = File(tempFolder.root, "inference_history.json")
+        assertTrue("file size ${file.length()} should be within cap", file.length() <= 2_000)
+        assertNull(store.load().issue)
+    }
+
+    @Test
+    fun `auto session title uses first user line and falls back sensibly`() {
+        val titled = autoSessionTitle(
+            listOf(ChatUiMessage(id = 1L, role = ChatRole.USER, content = "First user line\nsecond line")),
+        )
+        assertEquals("First user line", titled)
+
+        val longTitle = autoSessionTitle(
+            listOf(ChatUiMessage(id = 1L, role = ChatRole.USER, content = "a".repeat(80))),
+        )
+        assertTrue(longTitle.length <= 48)
+        assertEquals("Untitled session", autoSessionTitle(emptyList()))
+        assertEquals(
+            "Untitled session",
+            autoSessionTitle(listOf(ChatUiMessage(id = 1L, role = ChatRole.ASSISTANT, content = "hi"))),
+        )
+        assertFalse(titled.isBlank())
+    }
+}

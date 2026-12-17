@@ -92,7 +92,10 @@ import kotlinx.coroutines.suspendCancellableCoroutine
 private const val WIFI_POLL_INTERVAL_MS = 2_000L
 
 @Composable
-fun CameraScreen(modifier: Modifier = Modifier) {
+fun CameraScreen(
+    modifier: Modifier = Modifier,
+    onSendToInference: (String) -> Unit = {},
+) {
     val context = LocalContext.current.applicationContext
     val lifecycleOwner = LocalLifecycleOwner.current
     val mainExecutor = remember(context) { ContextCompat.getMainExecutor(context) }
@@ -416,6 +419,7 @@ fun CameraScreen(modifier: Modifier = Modifier) {
                         locationGranted = locationGranted,
                         onGrantLocation = { locationLauncher.launch(DeclaredPermissions.ACCESS_FINE_LOCATION) },
                         onClearPins = { clearArPinsNonce++ },
+                        onSendToInference = onSendToInference,
                     )
                 }
             }
@@ -605,6 +609,7 @@ fun CameraScreen(modifier: Modifier = Modifier) {
             locationGranted = locationGranted,
             onGrantLocation = { locationLauncher.launch(DeclaredPermissions.ACCESS_FINE_LOCATION) },
             onClearPins = { clearArPinsNonce++ },
+            onSendToInference = onSendToInference,
         )
 
         Spacer(Modifier.height(14.dp))
@@ -714,6 +719,7 @@ private fun CameraModeControls(
     locationGranted: Boolean,
     onGrantLocation: () -> Unit,
     onClearPins: () -> Unit,
+    onSendToInference: (String) -> Unit,
 ) {
     when (mode) {
         CameraMode.VIEWFINDER -> {
@@ -747,6 +753,20 @@ private fun CameraModeControls(
                     "BARCODES: ${if (barcodeValues.isEmpty()) "None detected yet." else barcodeValues.joinToString(" | ")}",
                 ),
             )
+            Spacer(Modifier.height(8.dp))
+            val hasReadings = ocrText.isNotBlank() || barcodeValues.isNotEmpty()
+            Button(
+                onClick = { onSendToInference(buildCameraOcrReport(ocrText, barcodeValues)) },
+                enabled = hasReadings,
+                modifier = Modifier.fillMaxWidth(),
+                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
+            ) {
+                Text(
+                    text = "SEND OCR / BARCODE TO INFERENCE",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = Color.White,
+                )
+            }
         }
 
         CameraMode.LOW_LIGHT -> {

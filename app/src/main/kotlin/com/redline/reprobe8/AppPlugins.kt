@@ -52,6 +52,17 @@ fun safetyModeLabel(mode: SafetyMode): String = when (mode) {
     SafetyMode.ARMED_APPROVAL_REQUIRED -> "ARMED · APPROVAL REQUIRED"
 }
 
+fun inferenceSourceLabel(mode: ProbeMode): String? = when (mode) {
+    ProbeMode.USB -> "USB probe"
+    ProbeMode.NETWORK -> "Network probe"
+    ProbeMode.BLUETOOTH -> "Bluetooth probe"
+    ProbeMode.CAMERA -> "Camera OCR/barcode"
+    ProbeMode.SELF_DIAG -> "Self-Diagnosis"
+    ProbeMode.HACKING -> "Hacking report"
+    ProbeMode.RE -> "Reverse-Engineering"
+    ProbeMode.INFERENCE -> null
+}
+
 fun safetyModeFor(plugins: List<ProbePlugin>): SafetyMode =
     if (plugins.any { it.mode == ProbeMode.HACKING && it.status == PluginStatus.ACTIVE }) {
         SafetyMode.ARMED_APPROVAL_REQUIRED
