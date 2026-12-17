@@ -109,6 +109,17 @@ data class ChatRequest(
 )
 
 sealed interface ChatStreamEvent {
+    /**
+     * Announces which provider/model actually serves this stream. Auto mode
+     * emits this again with [fallbackUsed] set if it switched to fallback.
+     */
+    data class ProviderSelected(
+        val providerId: String,
+        val providerLabel: String,
+        val modelId: String,
+        val fallbackUsed: Boolean = false,
+    ) : ChatStreamEvent
+
     data class ReasoningDelta(val text: String) : ChatStreamEvent
     data class ContentDelta(val text: String) : ChatStreamEvent
     data class ToolCallDelta(

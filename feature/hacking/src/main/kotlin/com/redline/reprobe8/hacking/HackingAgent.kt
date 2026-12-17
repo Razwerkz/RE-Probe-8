@@ -93,6 +93,7 @@ class HackingAgent(
             try {
                 client.streamChat(request).collect { event ->
                     when (event) {
+                        is ChatStreamEvent.ProviderSelected -> Unit
                         is ChatStreamEvent.ReasoningDelta -> reasoningChars += event.text.length
                         is ChatStreamEvent.ContentDelta -> content += event.text
                         is ChatStreamEvent.ToolCallDelta -> Unit

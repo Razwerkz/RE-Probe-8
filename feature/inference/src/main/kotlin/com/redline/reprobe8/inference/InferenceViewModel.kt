@@ -12,6 +12,7 @@ import com.redline.reprobe8.llm.ContextTrimmer
 import com.redline.reprobe8.llm.DEFAULT_MAX_TOKENS
 import com.redline.reprobe8.llm.FALLBACK_MODELS
 import com.redline.reprobe8.llm.GEMINI_NANO_MODEL_ID
+import com.redline.reprobe8.llm.LOCAL_LLM_PROVIDER_INFO
 import com.redline.reprobe8.llm.LlmClientApi
 import com.redline.reprobe8.llm.LlmModel
 import com.redline.reprobe8.llm.LlmProviderInfo
@@ -24,9 +25,6 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
-
-const val INFERENCE_SYSTEM_PROMPT =
-    "You are RE Probe 8's on-device diagnostic assistant. Answer concisely and technically."
 
 val MAX_TOKEN_OPTIONS: List<Int> = listOf(64, 512, 1024, 2048)
 
@@ -41,6 +39,12 @@ data class ChatUiMessage(
     val suggestedMaxTokens: Int? = null,
     val stopped: Boolean = false,
     val error: String? = null,
+    val providerLabel: String? = null,
+    val actualModelId: String? = null,
+    val fallbackUsed: Boolean = false,
+    val sourceLabel: String? = null,
+    val attachmentName: String? = null,
+    val stats: GenerationStats? = null,
 )
 
 data class InferenceUiState(
@@ -48,19 +52,39 @@ data class InferenceUiState(
     val selectedModelId: String = FALLBACK_MODELS.first().id,
     val maxTokens: Int = DEFAULT_MAX_TOKENS,
     val input: String = "",
+    val pendingAttachment: AttachedText? = null,
+    val attachmentError: String? = null,
     val messages: List<ChatUiMessage> = emptyList(),
     val isStreaming: Boolean = false,
     val loadingModelId: String? = null,
     val isRefreshingModels: Boolean = false,
+    val providerInfo: LlmProviderInfo = LOCAL_LLM_PROVIDER_INFO,
+    val systemPromptPresetId: String = DEFAULT_SYSTEM_PROMPT_PRESET_ID,
+    val customSystemPrompt: String = "",
+    val showReasoningByDefault: Boolean = true,
+    val reasoningExpandedById: Map<Long, Boolean> = emptyMap(),
+    val pinnedMessageIds: Set<Long> = emptySet(),
+    val excludedMessageIds: Set<Long> = emptySet(),
+    val currentSourceLabel: String? = null,
 ) {
     val selectedModel: LlmModel
         get() = models.firstOrNull { it.id == selectedModelId } ?: LlmModel(selectedModelId)
+
+    val effectiveSystemPrompt: String
+        get() = resolveSystemPrompt(systemPromptPresetId, customSystemPrompt)
 
     val showTokenFloorWarning: Boolean
         get() = isBelowRecommendedTokenFloor(maxTokens)
 
     val estimatedContextTokens: Int
-        get() = ContextTrimmer.estimateTokens(chatHistoryForEstimate())
+        get() = ContextTrimmer.estimateTokens(
+            prepareRequestHistory(
+                uiMessages = messages,
+                systemPrompt = effectiveSystemPrompt,
+                pinnedMessageIds = pinnedMessageIds,
+                excludedMessageIds = excludedMessageIds,
+            ).messages,
+        )
 
     val contextUsageLabel: String
         get() = "$estimatedContextTokens / ${selectedModel.contextLabel}"
@@ -68,22 +92,14 @@ data class InferenceUiState(
     val contextUsageFraction: Float
         get() = (estimatedContextTokens.toFloat() / selectedModel.contextLimit.toFloat()).coerceIn(0f, 1f)
 
-    private fun chatHistoryForEstimate(): List<ChatMessage> = buildList {
-        add(ChatMessage.system(INFERENCE_SYSTEM_PROMPT))
-        messages.forEach { message ->
-            if (message.content.isNotEmpty()) {
-                add(
-                    ChatMessage(
-                        role = message.role.asChatRole(),
-                        content = message.content,
-                    ),
-                )
-            }
-        }
-    }
+    val contextBudgetStatus: ContextBudgetStatus
+        get() = contextBudgetStatus(selectedModel, estimatedContextTokens, maxTokens)
+
+    fun isReasoningExpanded(messageId: Long): Boolean =
+        reasoningExpandedById[messageId] ?: showReasoningByDefault
 }
 
-private fun ChatRole.asChatRole(): String = when (this) {
+internal fun ChatRole.asChatRole(): String = when (this) {
     ChatRole.USER -> ChatMessage.ROLE_USER
     ChatRole.ASSISTANT -> ChatMessage.ROLE_ASSISTANT
 }
@@ -101,13 +117,17 @@ private fun defaultModelsFor(providerInfo: LlmProviderInfo): List<LlmModel> =
         FALLBACK_MODELS
     }
 
-class InferenceViewModel(private val client: LlmClientApi) : ViewModel() {
+class InferenceViewModel(
+    private val client: LlmClientApi,
+    private val clock: () -> Long = { System.currentTimeMillis() },
+) : ViewModel() {
 
-    private val defaultModels: List<LlmModel> = defaultModelsFor(client.providerInfo)
+    private val initialModels: List<LlmModel> = defaultModelsFor(client.providerInfo)
     private val _uiState = MutableStateFlow(
         InferenceUiState(
-            models = defaultModels,
-            selectedModelId = defaultModels.first().id,
+            models = initialModels,
+            selectedModelId = initialModels.first().id,
+            providerInfo = client.providerInfo,
         ),
     )
     val uiState: StateFlow<InferenceUiState> = _uiState.asStateFlow()
@@ -115,9 +135,59 @@ class InferenceViewModel(private val client: LlmClientApi) : ViewModel() {
     private var nextMessageId: Long = 1L
     private var streamJob: Job? = null
     private var activeAssistantId: Long? = null
+    private var streamStartedAtMs: Long = 0L
 
     init {
         refreshModels()
+        observeProviderInfo()
+    }
+
+    private fun observeProviderInfo() {
+        viewModelScope.launch {
+            client.providerInfoFlow().collect { info -> applyProviderInfo(info) }
+        }
+    }
+
+    private fun applyProviderInfo(info: LlmProviderInfo) {
+        val current = _uiState.value
+        if (current.providerInfo == info) return
+        val providerChanged = current.providerInfo.id != info.id ||
+            current.providerInfo.isGeminiNano != info.isGeminiNano
+        val limitChanged = current.providerInfo.contextLimitTokens != info.contextLimitTokens
+        _uiState.update { state ->
+            val updatedModels = when {
+                info.isGeminiNano && (providerChanged || limitChanged) -> {
+                    if (providerChanged || state.models.none { it.id == GEMINI_NANO_MODEL_ID }) {
+                        listOf(
+                            LlmModel(
+                                id = GEMINI_NANO_MODEL_ID,
+                                contextLimit = info.contextLimitTokens.coerceAtLeast(1),
+                                displayName = info.label,
+                            ),
+                        )
+                    } else {
+                        state.models.map { model ->
+                            if (model.id == GEMINI_NANO_MODEL_ID) {
+                                model.copy(contextLimit = info.contextLimitTokens.coerceAtLeast(1))
+                            } else {
+                                model
+                            }
+                        }
+                    }
+                }
+
+                providerChanged && !info.isGeminiNano -> FALLBACK_MODELS
+                else -> state.models
+            }
+            val selection = state.selectedModelId
+                .takeIf { id -> updatedModels.any { it.id == id } }
+                ?: if (info.isGeminiNano) GEMINI_NANO_MODEL_ID else updatedModels.first().id
+            state.copy(
+                providerInfo = info,
+                models = updatedModels,
+                selectedModelId = selection,
+            )
+        }
     }
 
     fun refreshModels() {
@@ -125,7 +195,8 @@ class InferenceViewModel(private val client: LlmClientApi) : ViewModel() {
         _uiState.update { it.copy(isRefreshingModels = true) }
         viewModelScope.launch {
             val fetched = runCatching { client.fetchModels() }.getOrNull()
-            val resolved = fetched?.takeIf { it.isNotEmpty() } ?: defaultModels
+            val fallback = defaultModelsFor(_uiState.value.providerInfo)
+            val resolved = fetched?.takeIf { it.isNotEmpty() } ?: fallback
             _uiState.update { state ->
                 val selection = state.selectedModelId
                     .takeIf { id -> resolved.any { it.id == id } }
@@ -154,6 +225,30 @@ class InferenceViewModel(private val client: LlmClientApi) : ViewModel() {
         _uiState.update { it.copy(input = text) }
     }
 
+    fun applyPromptTemplate(template: PromptTemplate) {
+        _uiState.update { it.copy(input = template.body) }
+    }
+
+    fun attachTextFile(name: String, bytes: ByteArray) {
+        when (val result = parseTextAttachment(name, bytes)) {
+            is AttachmentParseResult.Success -> _uiState.update {
+                it.copy(pendingAttachment = result.attachment, attachmentError = null)
+            }
+
+            is AttachmentParseResult.Failure -> _uiState.update {
+                it.copy(attachmentError = result.message)
+            }
+        }
+    }
+
+    fun handleAttachmentReadFailure(message: String) {
+        _uiState.update { it.copy(attachmentError = message) }
+    }
+
+    fun clearAttachment() {
+        _uiState.update { it.copy(pendingAttachment = null, attachmentError = null) }
+    }
+
     fun sendMessage() {
         sendCurrentInput()
     }
@@ -167,6 +262,7 @@ class InferenceViewModel(private val client: LlmClientApi) : ViewModel() {
     fun stopGeneration() {
         if (!_uiState.value.isStreaming) return
         val assistantId = activeAssistantId
+        val finishedAt = clock()
         activeAssistantId = null
         streamJob?.cancel()
         streamJob = null
@@ -176,7 +272,10 @@ class InferenceViewModel(private val client: LlmClientApi) : ViewModel() {
                 loadingModelId = null,
                 messages = state.messages.map { message ->
                     if (message.id == assistantId && message.role == ChatRole.ASSISTANT) {
-                        message.copy(stopped = true)
+                        message.copy(
+                            stopped = true,
+                            stats = buildGenerationStats(streamStartedAtMs, finishedAt, message.content, message.reasoning),
+                        )
                     } else {
                         message
                     }
@@ -194,21 +293,37 @@ class InferenceViewModel(private val client: LlmClientApi) : ViewModel() {
         _uiState.update { state ->
             state.copy(
                 input = "",
+                pendingAttachment = null,
+                attachmentError = null,
                 messages = emptyList(),
                 isStreaming = false,
                 loadingModelId = null,
+                reasoningExpandedById = emptyMap(),
+                pinnedMessageIds = emptySet(),
+                excludedMessageIds = emptySet(),
+                currentSourceLabel = null,
             )
         }
     }
 
     /** Entry point for `onSendToInference` payloads from other workbench modes. */
-    fun consumeInitialPrompt(prompt: String) {
+    fun consumeInitialPrompt(prompt: String, sourceLabel: String? = null) {
         if (prompt.isBlank()) return
         if (_uiState.value.isStreaming) {
-            _uiState.update { it.copy(input = prompt) }
+            _uiState.update {
+                it.copy(
+                    input = prompt,
+                    currentSourceLabel = sourceLabel ?: it.currentSourceLabel,
+                )
+            }
             return
         }
-        _uiState.update { it.copy(input = prompt) }
+        _uiState.update {
+            it.copy(
+                input = prompt,
+                currentSourceLabel = sourceLabel ?: it.currentSourceLabel,
+            )
+        }
         sendCurrentInput()
     }
 
@@ -225,7 +340,7 @@ class InferenceViewModel(private val client: LlmClientApi) : ViewModel() {
         if (withoutTruncated.lastOrNull { it.role == ChatRole.USER } == null) return
 
         val assistantId = nextMessageId++
-        val placeholder = ChatUiMessage(id = assistantId, role = ChatRole.ASSISTANT)
+        val placeholder = newAssistantPlaceholder(assistantId, state)
         _uiState.update {
             it.copy(
                 maxTokens = retryMaxTokens,
@@ -237,18 +352,155 @@ class InferenceViewModel(private val client: LlmClientApi) : ViewModel() {
         startStream(assistantId)
     }
 
+    fun deleteMessage(messageId: Long) {
+        if (_uiState.value.isStreaming) return
+        if (_uiState.value.messages.none { it.id == messageId }) return
+        _uiState.update { state ->
+            state.copy(
+                messages = state.messages.filterNot { it.id == messageId },
+                pinnedMessageIds = state.pinnedMessageIds - messageId,
+                excludedMessageIds = state.excludedMessageIds - messageId,
+                reasoningExpandedById = state.reasoningExpandedById - messageId,
+            )
+        }
+    }
+
+    fun regenerateAssistant(messageId: Long) {
+        val state = _uiState.value
+        if (state.isStreaming) return
+        val assistantIndex = state.messages.indexOfFirst { it.id == messageId && it.role == ChatRole.ASSISTANT }
+        if (assistantIndex < 0) return
+        val hasUserBefore = state.messages.take(assistantIndex).any { it.role == ChatRole.USER }
+        if (!hasUserBefore) return
+        val kept = state.messages.take(assistantIndex)
+        val newAssistantId = nextMessageId++
+        val placeholder = newAssistantPlaceholder(newAssistantId, state)
+        _uiState.update {
+            it.copy(
+                messages = kept + placeholder,
+                isStreaming = true,
+                loadingModelId = it.selectedModelId,
+            )
+        }
+        startStream(newAssistantId)
+    }
+
+    fun editAndResend(userMessageId: Long, newText: String) {
+        val state = _uiState.value
+        if (state.isStreaming) return
+        val text = newText.trim()
+        if (text.isEmpty()) return
+        val userIndex = state.messages.indexOfFirst { it.id == userMessageId && it.role == ChatRole.USER }
+        if (userIndex < 0) return
+        val keptBefore = state.messages.take(userIndex)
+        val updatedUser = state.messages[userIndex].copy(content = text)
+        val newAssistantId = nextMessageId++
+        val placeholder = newAssistantPlaceholder(newAssistantId, state)
+        _uiState.update {
+            it.copy(
+                input = "",
+                pendingAttachment = null,
+                attachmentError = null,
+                messages = keptBefore + updatedUser + placeholder,
+                isStreaming = true,
+                loadingModelId = it.selectedModelId,
+            )
+        }
+        startStream(newAssistantId)
+    }
+
+    fun togglePinned(messageId: Long) {
+        val state = _uiState.value
+        if (state.isStreaming) return
+        if (state.messages.none { it.id == messageId }) return
+        _uiState.update { current ->
+            if (messageId in current.pinnedMessageIds) {
+                current.copy(pinnedMessageIds = current.pinnedMessageIds - messageId)
+            } else {
+                current.copy(
+                    pinnedMessageIds = current.pinnedMessageIds + messageId,
+                    excludedMessageIds = current.excludedMessageIds - messageId,
+                )
+            }
+        }
+    }
+
+    fun removeFromContext(messageId: Long) {
+        val state = _uiState.value
+        if (state.isStreaming) return
+        if (state.messages.none { it.id == messageId }) return
+        _uiState.update { current ->
+            current.copy(
+                excludedMessageIds = current.excludedMessageIds + messageId,
+                pinnedMessageIds = current.pinnedMessageIds - messageId,
+            )
+        }
+    }
+
+    fun restoreToContext(messageId: Long) {
+        val state = _uiState.value
+        if (state.isStreaming) return
+        _uiState.update { current ->
+            if (messageId in current.excludedMessageIds && current.messages.any { it.id == messageId }) {
+                current.copy(excludedMessageIds = current.excludedMessageIds - messageId)
+            } else {
+                current
+            }
+        }
+    }
+
+    fun setSystemPromptPreset(presetId: String) {
+        if (SYSTEM_PROMPT_PRESETS.none { it.id == presetId }) return
+        _uiState.update { it.copy(systemPromptPresetId = presetId) }
+    }
+
+    fun setCustomSystemPrompt(text: String) {
+        _uiState.update { it.copy(customSystemPrompt = text) }
+    }
+
+    fun setShowReasoningByDefault(enabled: Boolean) {
+        _uiState.update { it.copy(showReasoningByDefault = enabled) }
+    }
+
+    fun toggleMessageReasoning(messageId: Long) {
+        val state = _uiState.value
+        if (state.messages.none { it.id == messageId }) return
+        val currentExpanded = state.isReasoningExpanded(messageId)
+        _uiState.update {
+            it.copy(reasoningExpandedById = it.reasoningExpandedById + (messageId to !currentExpanded))
+        }
+    }
+
+    private fun newAssistantPlaceholder(assistantId: Long, state: InferenceUiState): ChatUiMessage =
+        ChatUiMessage(
+            id = assistantId,
+            role = ChatRole.ASSISTANT,
+            providerLabel = state.providerInfo.label,
+            actualModelId = state.selectedModelId,
+        )
+
     private fun sendCurrentInput() {
         val state = _uiState.value
         if (state.isStreaming) return
         val text = state.input.trim()
-        if (text.isEmpty()) return
+        val attachment = state.pendingAttachment
+        if (text.isEmpty() && attachment == null) return
 
-        val userMessage = ChatUiMessage(id = nextMessageId++, role = ChatRole.USER, content = text)
+        val content = buildUserMessageContent(text, attachment)
+        val userMessage = ChatUiMessage(
+            id = nextMessageId++,
+            role = ChatRole.USER,
+            content = content,
+            sourceLabel = state.currentSourceLabel,
+            attachmentName = attachment?.name,
+        )
         val assistantId = nextMessageId++
-        val assistantMessage = ChatUiMessage(id = assistantId, role = ChatRole.ASSISTANT)
+        val assistantMessage = newAssistantPlaceholder(assistantId, state)
         _uiState.update {
             it.copy(
                 input = "",
+                pendingAttachment = null,
+                attachmentError = null,
                 messages = it.messages + userMessage + assistantMessage,
                 isStreaming = true,
                 loadingModelId = it.selectedModelId,
@@ -260,24 +512,18 @@ class InferenceViewModel(private val client: LlmClientApi) : ViewModel() {
     private fun startStream(assistantId: Long) {
         val snapshot = _uiState.value
         val model = snapshot.selectedModel
-        val history = buildList {
-            add(ChatMessage.system(INFERENCE_SYSTEM_PROMPT))
-            snapshot.messages.forEach { message ->
-                if (message.id == assistantId) return@forEach
-                if (message.content.isEmpty()) return@forEach
-                if (message.role == ChatRole.ASSISTANT && message.error != null) return@forEach
-                add(
-                    ChatMessage(
-                        role = message.role.asChatRole(),
-                        content = message.content,
-                    ),
-                )
-            }
-        }
+        val prepared = prepareRequestHistory(
+            uiMessages = snapshot.messages,
+            systemPrompt = snapshot.effectiveSystemPrompt,
+            pinnedMessageIds = snapshot.pinnedMessageIds,
+            excludedMessageIds = snapshot.excludedMessageIds,
+            excludeAssistantId = assistantId,
+        )
         val trimmed = ContextTrimmer.trim(
-            history,
-            model.id,
+            messages = prepared.messages,
+            modelId = model.id,
             budgetTokens = (model.contextLimit - ContextTrimmer.SAFETY_MARGIN_TOKENS).coerceAtLeast(1),
+            pinnedIndices = prepared.pinnedIndices,
         )
         val request = ChatRequest(
             model = model.id,
@@ -286,6 +532,7 @@ class InferenceViewModel(private val client: LlmClientApi) : ViewModel() {
         )
 
         activeAssistantId = assistantId
+        streamStartedAtMs = clock()
         var refreshedForLoad = false
         fun refreshModelStatusOnce() {
             if (!refreshedForLoad) {
@@ -298,6 +545,16 @@ class InferenceViewModel(private val client: LlmClientApi) : ViewModel() {
                 client.streamChat(request).collect { event ->
                     if (activeAssistantId != assistantId) return@collect
                     when (event) {
+                        is ChatStreamEvent.ProviderSelected -> {
+                            updateAssistant(assistantId) { message ->
+                                message.copy(
+                                    providerLabel = event.providerLabel,
+                                    actualModelId = event.modelId,
+                                    fallbackUsed = event.fallbackUsed,
+                                )
+                            }
+                        }
+
                         is ChatStreamEvent.ToolCallDelta -> refreshModelStatusOnce()
 
                         is ChatStreamEvent.ReasoningDelta -> {
@@ -316,6 +573,7 @@ class InferenceViewModel(private val client: LlmClientApi) : ViewModel() {
 
                         is ChatStreamEvent.Completed -> {
                             activeAssistantId = null
+                            val finishedAt = clock()
                             refreshModels()
                             _uiState.update { state ->
                                 state.copy(
@@ -326,6 +584,12 @@ class InferenceViewModel(private val client: LlmClientApi) : ViewModel() {
                                             message.copy(
                                                 truncated = event.truncated,
                                                 suggestedMaxTokens = event.suggestedMaxTokens,
+                                                stats = buildGenerationStats(
+                                                    startedAtMs = streamStartedAtMs,
+                                                    finishedAtMs = finishedAt,
+                                                    content = message.content,
+                                                    reasoning = message.reasoning,
+                                                ),
                                             )
                                         } else {
                                             message
@@ -338,9 +602,31 @@ class InferenceViewModel(private val client: LlmClientApi) : ViewModel() {
                 }
                 if (activeAssistantId == assistantId) {
                     activeAssistantId = null
+                    val finishedAt = clock()
                     refreshModels()
                     _uiState.update { state ->
-                        if (state.isStreaming) state.copy(isStreaming = false, loadingModelId = null) else state
+                        if (state.isStreaming) {
+                            state.copy(
+                                isStreaming = false,
+                                loadingModelId = null,
+                                messages = state.messages.map { message ->
+                                    if (message.id == assistantId) {
+                                        message.copy(
+                                            stats = message.stats ?: buildGenerationStats(
+                                                startedAtMs = streamStartedAtMs,
+                                                finishedAtMs = finishedAt,
+                                                content = message.content,
+                                                reasoning = message.reasoning,
+                                            ),
+                                        )
+                                    } else {
+                                        message
+                                    }
+                                },
+                            )
+                        } else {
+                            state
+                        }
                     }
                 }
             } catch (cancelled: CancellationException) {
@@ -348,6 +634,7 @@ class InferenceViewModel(private val client: LlmClientApi) : ViewModel() {
             } catch (error: Throwable) {
                 if (activeAssistantId == assistantId) {
                     activeAssistantId = null
+                    val finishedAt = clock()
                     refreshModels()
                     _uiState.update { state ->
                         state.copy(
@@ -357,6 +644,12 @@ class InferenceViewModel(private val client: LlmClientApi) : ViewModel() {
                                 if (message.id == assistantId) {
                                     message.copy(
                                         error = error.message ?: error::class.simpleName ?: "Request failed",
+                                        stats = buildGenerationStats(
+                                            startedAtMs = streamStartedAtMs,
+                                            finishedAtMs = finishedAt,
+                                            content = message.content,
+                                            reasoning = message.reasoning,
+                                        ),
                                     )
                                 } else {
                                     message

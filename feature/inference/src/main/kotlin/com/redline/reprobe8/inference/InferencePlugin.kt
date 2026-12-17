@@ -3,7 +3,10 @@ package com.redline.reprobe8.inference
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.redline.reprobe8.llm.DEFAULT_LLM_BASE_URL
 import com.redline.reprobe8.llm.LlmClientApi
+import com.redline.reprobe8.llm.LlmProviderInfo
+import com.redline.reprobe8.llm.ServerStatus
 import com.redline.reprobe8.plugin.PluginStatus
 import com.redline.reprobe8.plugin.ProbeMode
 import com.redline.reprobe8.plugin.ProbePlugin
@@ -21,16 +24,28 @@ object InferencePromptRelay {
     private val _pendingPrompt = MutableStateFlow<String?>(null)
     val pendingPrompt: StateFlow<String?> = _pendingPrompt.asStateFlow()
 
-    fun submit(prompt: String) {
+    private val _pendingSourceLabel = MutableStateFlow<String?>(null)
+    val pendingSourceLabel: StateFlow<String?> = _pendingSourceLabel.asStateFlow()
+
+    fun submit(prompt: String, sourceLabel: String? = null) {
         _pendingPrompt.value = prompt
+        _pendingSourceLabel.value = sourceLabel
     }
 
     fun consume() {
         _pendingPrompt.value = null
+        _pendingSourceLabel.value = null
     }
 }
 
-class InferencePlugin(private val client: LlmClientApi) : ProbePlugin {
+class InferencePlugin(
+    private val client: LlmClientApi,
+    private val serverStatusFlow: StateFlow<ServerStatus> = MutableStateFlow(ServerStatus.OFFLINE),
+    private val providerInfoFlow: StateFlow<LlmProviderInfo> = MutableStateFlow(client.providerInfo),
+    private val baseUrlFlow: StateFlow<String> = MutableStateFlow(DEFAULT_LLM_BASE_URL),
+    private val onOpenSettings: () -> Unit = {},
+    private val onRetryConnection: () -> Unit = {},
+) : ProbePlugin {
     override val mode: ProbeMode = ProbeMode.INFERENCE
     override val status: PluginStatus = PluginStatus.ACTIVE
     override val summary: String =
@@ -43,9 +58,19 @@ class InferencePlugin(private val client: LlmClientApi) : ProbePlugin {
     @Composable
     override fun Content(onSendToInference: (String) -> Unit) {
         val pendingPrompt by InferencePromptRelay.pendingPrompt.collectAsStateWithLifecycle()
+        val pendingSource by InferencePromptRelay.pendingSourceLabel.collectAsStateWithLifecycle()
+        val serverStatus by serverStatusFlow.collectAsStateWithLifecycle()
+        val providerInfo by providerInfoFlow.collectAsStateWithLifecycle()
+        val llmBaseUrl by baseUrlFlow.collectAsStateWithLifecycle()
         InferenceScreen(
             client = client,
+            serverStatus = serverStatus,
+            providerInfo = providerInfo,
+            llmBaseUrl = llmBaseUrl,
+            onOpenSettings = onOpenSettings,
+            onRetryConnection = onRetryConnection,
             initialPrompt = pendingPrompt,
+            initialSourceLabel = pendingSource,
             onPromptConsumed = { InferencePromptRelay.consume() },
             onSendToInference = onSendToInference,
         )

@@ -18,6 +18,7 @@ import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOf
@@ -620,14 +621,388 @@ class InferenceViewModelTest {
             assertTrue(client.fetchModelsCalls >= 2)
         }
 
+    @Test
+    fun `prompt template populates composer without auto sending and remains editable`() =
+        runTest(testDispatcher) {
+            val client = FakeLlmClient()
+            val viewModel = InferenceViewModel(client)
+            advanceUntilIdle()
+            val template = QUICK_PROMPT_TEMPLATES.first()
+
+            viewModel.applyPromptTemplate(template)
+
+            assertEquals(template.body, viewModel.uiState.value.input)
+            assertTrue(client.requests.isEmpty())
+            viewModel.updateInput(template.body + "custom detail")
+            assertEquals(template.body + "custom detail", viewModel.uiState.value.input)
+            assertTrue(client.requests.isEmpty())
+        }
+
+    @Test
+    fun `regenerate assistant replaces response and reissues prior history`() = runTest(testDispatcher) {
+        var call = 0
+        val client = FakeLlmClient().apply {
+            streamFactory = {
+                call += 1
+                flowOf(
+                    ChatStreamEvent.ContentDelta(if (call == 1) "old answer" else "new answer"),
+                    ChatStreamEvent.Completed(
+                        finishReason = "stop",
+                        contentChars = 10,
+                        reasoningChars = 0,
+                        truncated = false,
+                    ),
+                )
+            }
+        }
+        val viewModel = InferenceViewModel(client)
+        advanceUntilIdle()
+        viewModel.sendMessage("Hello")
+        advanceUntilIdle()
+        val assistantId = viewModel.uiState.value.messages.last().id
+        assertEquals("old answer", viewModel.uiState.value.messages.last().content)
+
+        viewModel.regenerateAssistant(assistantId)
+        advanceUntilIdle()
+
+        val state = viewModel.uiState.value
+        assertEquals(2, state.messages.size)
+        assertEquals("Hello", state.messages[0].content)
+        assertEquals("new answer", state.messages[1].content)
+        assertEquals(2, client.requests.size)
+        assertEquals(listOf(ChatMessage.ROLE_SYSTEM, ChatMessage.ROLE_USER), client.requests[1].messages.map { it.role })
+        assertEquals("Hello", client.requests[1].messages.last().content)
+    }
+
+    @Test
+    fun `regenerate assistant is guarded while streaming`() = runTest(testDispatcher) {
+        val channel = Channel<ChatStreamEvent>(Channel.UNLIMITED)
+        val client = FakeLlmClient().apply { streamFactory = { channel.receiveAsFlow() } }
+        val viewModel = InferenceViewModel(client)
+        advanceUntilIdle()
+        viewModel.sendMessage("Hello")
+        runCurrent()
+        val assistantId = viewModel.uiState.value.messages.last().id
+
+        viewModel.regenerateAssistant(assistantId)
+        runCurrent()
+
+        assertEquals(1, client.requests.size)
+        assertEquals(2, viewModel.uiState.value.messages.size)
+    }
+
+    @Test
+    fun `edit and resend updates user message drops later turns and resends`() = runTest(testDispatcher) {
+        var call = 0
+        val client = FakeLlmClient().apply {
+            streamFactory = {
+                call += 1
+                flowOf(
+                    ChatStreamEvent.ContentDelta("answer$call"),
+                    ChatStreamEvent.Completed(
+                        finishReason = "stop",
+                        contentChars = 8,
+                        reasoningChars = 0,
+                        truncated = false,
+                    ),
+                )
+            }
+        }
+        val viewModel = InferenceViewModel(client)
+        advanceUntilIdle()
+        viewModel.sendMessage("first")
+        advanceUntilIdle()
+        viewModel.sendMessage("second")
+        advanceUntilIdle()
+        val firstUserId = viewModel.uiState.value.messages.first().id
+        assertEquals(4, viewModel.uiState.value.messages.size)
+
+        viewModel.editAndResend(firstUserId, "  edited first  ")
+        advanceUntilIdle()
+
+        val state = viewModel.uiState.value
+        assertEquals(2, state.messages.size)
+        assertEquals("edited first", state.messages[0].content)
+        assertEquals(ChatRole.ASSISTANT, state.messages[1].role)
+        assertEquals("answer3", state.messages[1].content)
+        assertEquals(3, client.requests.size)
+        assertEquals(
+            listOf("edited first"),
+            client.requests[2].messages.filter { it.role == ChatMessage.ROLE_USER }.map { it.content },
+        )
+
+        viewModel.editAndResend(firstUserId, "   ")
+        advanceUntilIdle()
+        assertEquals(3, client.requests.size)
+    }
+
+    @Test
+    fun `delete message removes bubble and is guarded while streaming`() = runTest(testDispatcher) {
+        val channel = Channel<ChatStreamEvent>(Channel.UNLIMITED)
+        val client = FakeLlmClient().apply { streamFactory = { channel.receiveAsFlow() } }
+        val viewModel = InferenceViewModel(client)
+        advanceUntilIdle()
+        viewModel.sendMessage("Hello")
+        runCurrent()
+        val userId = viewModel.uiState.value.messages.first().id
+
+        viewModel.deleteMessage(userId)
+        runCurrent()
+        assertEquals(2, viewModel.uiState.value.messages.size)
+
+        channel.send(ChatStreamEvent.ContentDelta("done"))
+        channel.send(
+            ChatStreamEvent.Completed(
+                finishReason = "stop",
+                contentChars = 4,
+                reasoningChars = 0,
+                truncated = false,
+            ),
+        )
+        channel.close()
+        advanceUntilIdle()
+        viewModel.deleteMessage(userId)
+        assertEquals(1, viewModel.uiState.value.messages.size)
+        assertEquals(ChatRole.ASSISTANT, viewModel.uiState.value.messages.single().role)
+    }
+
+    @Test
+    fun `provider switch updates provider metadata and models without discarding messages`() =
+        runTest(testDispatcher) {
+            val providerFlow = MutableStateFlow<LlmProviderInfo>(LOCAL_LLM_PROVIDER_INFO)
+            val client = FakeLlmClient().apply {
+                this.providerFlow = providerFlow
+                streamFactory = {
+                    flowOf(
+                        ChatStreamEvent.ContentDelta("ok"),
+                        ChatStreamEvent.Completed(
+                            finishReason = "stop",
+                            contentChars = 2,
+                            reasoningChars = 0,
+                            truncated = false,
+                        ),
+                    )
+                }
+            }
+            val viewModel = InferenceViewModel(client)
+            advanceUntilIdle()
+            viewModel.sendMessage("Hello")
+            advanceUntilIdle()
+            assertEquals(2, viewModel.uiState.value.messages.size)
+
+            val nano = LlmProviderInfo(
+                id = "gemini-nano",
+                label = "Gemini Nano (AICore)",
+                activeModelId = GEMINI_NANO_MODEL_ID,
+                contextLimitTokens = 4096,
+                toolCallingSupported = true,
+            )
+            providerFlow.value = nano
+            advanceUntilIdle()
+
+            val state = viewModel.uiState.value
+            assertEquals(nano, state.providerInfo)
+            assertEquals(listOf(GEMINI_NANO_MODEL_ID), state.models.map { it.id })
+            assertEquals(GEMINI_NANO_MODEL_ID, state.selectedModelId)
+            assertEquals(2, state.messages.size)
+            assertEquals("Hello", state.messages.first().content)
+        }
+
+    @Test
+    fun `provider selected event records fallback provider and model metadata`() =
+        runTest(testDispatcher) {
+            val client = FakeLlmClient().apply {
+                streamFactory = {
+                    flowOf(
+                        ChatStreamEvent.ProviderSelected(
+                            providerId = "local-server",
+                            providerLabel = "Local server (llama.cpp)",
+                            modelId = "Qwen3.5-4B-IQ4_NL",
+                            fallbackUsed = true,
+                        ),
+                        ChatStreamEvent.ContentDelta("fallback answer"),
+                        ChatStreamEvent.Completed(
+                            finishReason = "stop",
+                            contentChars = 15,
+                            reasoningChars = 0,
+                            truncated = false,
+                        ),
+                    )
+                }
+            }
+            val viewModel = InferenceViewModel(client)
+            advanceUntilIdle()
+
+            viewModel.sendMessage("Hello")
+            advanceUntilIdle()
+
+            val assistant = viewModel.uiState.value.messages.last()
+            assertEquals("Local server (llama.cpp)", assistant.providerLabel)
+            assertEquals("Qwen3.5-4B-IQ4_NL", assistant.actualModelId)
+            assertTrue(assistant.fallbackUsed)
+            assertFalse(viewModel.uiState.value.messages.first().fallbackUsed)
+        }
+
+    @Test
+    fun `generation stats are recorded at completion and stop using injected clock`() =
+        runTest(testDispatcher) {
+            var now = 1_000L
+            val channel = Channel<ChatStreamEvent>(Channel.UNLIMITED)
+            val client = FakeLlmClient().apply { streamFactory = { channel.receiveAsFlow() } }
+            val viewModel = InferenceViewModel(client, clock = { now })
+            advanceUntilIdle()
+
+            viewModel.sendMessage("Hello")
+            runCurrent()
+            now = 3_000L
+            channel.send(ChatStreamEvent.ContentDelta("a".repeat(800)))
+            channel.send(
+                ChatStreamEvent.Completed(
+                    finishReason = "stop",
+                    contentChars = 800,
+                    reasoningChars = 0,
+                    truncated = false,
+                ),
+            )
+            channel.close()
+            advanceUntilIdle()
+
+            val stats = viewModel.uiState.value.messages.last().stats
+            assertTrue(stats != null)
+            assertEquals(2_000L, stats!!.elapsedMs)
+            assertEquals(200, stats.outputTokens)
+            assertEquals(100.0, stats.tokensPerSecond, 0.001)
+
+            now = 4_000L
+            val channel2 = Channel<ChatStreamEvent>(Channel.UNLIMITED)
+            client.streamFactory = { channel2.receiveAsFlow() }
+            viewModel.sendMessage("Stop me")
+            runCurrent()
+            now = 4_000L
+            channel2.send(ChatStreamEvent.ContentDelta("partial"))
+            runCurrent()
+            now = 4_500L
+            viewModel.stopGeneration()
+            runCurrent()
+
+            val stoppedStats = viewModel.uiState.value.messages.last().stats
+            assertTrue(stoppedStats != null)
+            assertEquals(500L, stoppedStats!!.elapsedMs)
+            assertTrue(viewModel.uiState.value.messages.last().stopped)
+        }
+
+    @Test
+    fun `context budget warning triggers when input plus max tokens exceeds selected model`() =
+        runTest(testDispatcher) {
+            val client = FakeLlmClient().apply {
+                streamFactory = {
+                    flowOf(
+                        ChatStreamEvent.ContentDelta("ok"),
+                        ChatStreamEvent.Completed(
+                            finishReason = "stop",
+                            contentChars = 2,
+                            reasoningChars = 0,
+                            truncated = false,
+                        ),
+                    )
+                }
+            }
+            val viewModel = InferenceViewModel(client)
+            advanceUntilIdle()
+            viewModel.selectModel("gemma-4-E4B-it-Q4_0")
+            viewModel.sendMessage("a".repeat(26_000))
+            advanceUntilIdle()
+
+            viewModel.selectMaxTokens(1024)
+            assertEquals(ContextBudgetSeverity.OK, viewModel.uiState.value.contextBudgetStatus.severity)
+
+            viewModel.selectMaxTokens(2048)
+            val exceeded = viewModel.uiState.value.contextBudgetStatus
+            assertEquals(ContextBudgetSeverity.EXCEEDED, exceeded.severity)
+            assertTrue(exceeded.message!!.contains("MAX_TOKENS"))
+        }
+
+    @Test
+    fun `system prompt preset and custom instruction drive request system message`() =
+        runTest(testDispatcher) {
+            val client = FakeLlmClient().apply {
+                streamFactory = {
+                    flowOf(
+                        ChatStreamEvent.ContentDelta("ok"),
+                        ChatStreamEvent.Completed(
+                            finishReason = "stop",
+                            contentChars = 2,
+                            reasoningChars = 0,
+                            truncated = false,
+                        ),
+                    )
+                }
+            }
+            val viewModel = InferenceViewModel(client)
+            advanceUntilIdle()
+
+            viewModel.setSystemPromptPreset("report")
+            viewModel.sendMessage("Write it up")
+            advanceUntilIdle()
+            val reportPreset = SYSTEM_PROMPT_PRESETS.first { it.id == "report" }
+            assertEquals(reportPreset.instruction, client.requests.single().messages.first().content)
+            assertEquals(reportPreset.instruction, viewModel.uiState.value.effectiveSystemPrompt)
+
+            viewModel.setCustomSystemPrompt("  Use custom instruction  ")
+            viewModel.sendMessage("Next")
+            advanceUntilIdle()
+            assertEquals("Use custom instruction", client.requests[1].messages.first().content)
+            assertEquals("Use custom instruction", viewModel.uiState.value.effectiveSystemPrompt)
+        }
+
+    @Test
+    fun `per-message reasoning expansion overrides default and default applies to new messages`() =
+        runTest(testDispatcher) {
+            val client = FakeLlmClient().apply {
+                streamFactory = {
+                    flowOf(
+                        ChatStreamEvent.ReasoningDelta("because"),
+                        ChatStreamEvent.Completed(
+                            finishReason = "stop",
+                            contentChars = 0,
+                            reasoningChars = 7,
+                            truncated = true,
+                            suggestedMaxTokens = 1024,
+                        ),
+                    )
+                }
+            }
+            val viewModel = InferenceViewModel(client)
+            advanceUntilIdle()
+            viewModel.sendMessage("First")
+            advanceUntilIdle()
+            val firstId = viewModel.uiState.value.messages.last().id
+            assertTrue(viewModel.uiState.value.isReasoningExpanded(firstId))
+
+            viewModel.toggleMessageReasoning(firstId)
+            assertFalse(viewModel.uiState.value.isReasoningExpanded(firstId))
+
+            viewModel.setShowReasoningByDefault(false)
+            assertFalse(viewModel.uiState.value.isReasoningExpanded(firstId))
+
+            viewModel.toggleMessageReasoning(firstId)
+            assertTrue(viewModel.uiState.value.isReasoningExpanded(firstId))
+
+            val secondId = viewModel.uiState.value.messages.first().id
+            viewModel.setShowReasoningByDefault(false)
+            assertFalse(viewModel.uiState.value.isReasoningExpanded(secondId))
+        }
+
     private class FakeLlmClient : LlmClientApi {
         override var providerInfo: LlmProviderInfo = LOCAL_LLM_PROVIDER_INFO
+        var providerFlow: Flow<LlmProviderInfo>? = null
         var modelsResult: List<LlmModel> = FALLBACK_MODELS
         var fetchModelsCalls: Int = 0
         var fetchError: Exception? = null
         val requests = mutableListOf<ChatRequest>()
         var streamFactory: (ChatRequest) -> Flow<ChatStreamEvent> = { flowOf() }
 
+        override fun providerInfoFlow(): Flow<LlmProviderInfo> = providerFlow ?: super.providerInfoFlow()
         override fun healthFlow(pollIntervalMs: Long): Flow<ServerStatus> = emptyFlow()
         override suspend fun checkHealth(): ServerStatus = ServerStatus.ONLINE
         override suspend fun fetchModels(): List<LlmModel> {

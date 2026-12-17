@@ -1,5 +1,6 @@
 package com.redline.reprobe8.llm
 
+import java.io.IOException
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flow
@@ -27,17 +28,56 @@ class AutoFallbackLlmClient(
 
     override fun streamChat(request: ChatRequest): Flow<ChatStreamEvent> = flow {
         var emitted = false
+        var announcedPrimary = false
+
+        fun selected(client: LlmClientApi, modelId: String, fallbackUsed: Boolean): ChatStreamEvent.ProviderSelected {
+            val info = client.providerInfo
+            return ChatStreamEvent.ProviderSelected(
+                providerId = info.id,
+                providerLabel = info.label,
+                modelId = modelId,
+                fallbackUsed = fallbackUsed,
+            )
+        }
+
         try {
             primary.streamChat(request).collect { event ->
-                emitted = true
+                if (!announcedPrimary) {
+                    announcedPrimary = true
+                    emitted = true
+                    emit(selected(primary, request.model, fallbackUsed = false))
+                }
                 emit(event)
+            }
+            if (!announcedPrimary) {
+                emit(selected(primary, request.model, fallbackUsed = false))
             }
         } catch (cancelled: CancellationException) {
             throw cancelled
-        } catch (error: Throwable) {
-            if (emitted) throw error
-            fallback.streamChat(request.copy(model = fallbackModelId)).collect { event ->
-                emit(event)
+        } catch (primaryError: Throwable) {
+            if (emitted) throw primaryError
+            try {
+                var announcedFallback = false
+                fallback.streamChat(request.copy(model = fallbackModelId)).collect { event ->
+                    if (!announcedFallback) {
+                        announcedFallback = true
+                        emit(selected(fallback, fallbackModelId, fallbackUsed = true))
+                    }
+                    emit(event)
+                }
+                if (!announcedFallback) {
+                    emit(selected(fallback, fallbackModelId, fallbackUsed = true))
+                }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (fallbackError: Throwable) {
+                val primaryReason = primaryError.message ?: primaryError::class.simpleName ?: "unknown error"
+                val fallbackReason = fallbackError.message ?: fallbackError::class.simpleName ?: "unknown error"
+                throw IOException(
+                    "${primary.providerInfo.label} failed: $primaryReason; " +
+                        "${fallback.providerInfo.label} fallback failed: $fallbackReason",
+                    fallbackError,
+                )
             }
         }
     }

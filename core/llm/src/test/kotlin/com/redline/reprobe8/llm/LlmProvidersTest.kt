@@ -114,13 +114,88 @@ class LlmProvidersTest {
 
         val events = client.streamChat(request).toList()
 
-        assertEquals(2, events.size)
-        assertEquals(ChatStreamEvent.ContentDelta("fallback"), events.first())
+        assertEquals(3, events.size)
+        assertEquals(
+            ChatStreamEvent.ProviderSelected(
+                providerId = LOCAL_LLM_PROVIDER_INFO.id,
+                providerLabel = LOCAL_LLM_PROVIDER_INFO.label,
+                modelId = LOCAL_TOOL_MODEL_ID,
+                fallbackUsed = true,
+            ),
+            events.first(),
+        )
+        assertEquals(ChatStreamEvent.ContentDelta("fallback"), events[1])
         assertEquals(LOCAL_TOOL_MODEL_ID, fallback.requests.single().model)
         assertEquals(GEMINI_NANO_MODEL_ID, primary.requests.single().model)
         assertEquals(nanoInfo, client.providerInfo)
         assertEquals(ServerStatus.ONLINE, client.checkHealth())
         assertEquals(listOf(GEMINI_NANO_MODEL_ID), client.fetchModels().map { it.id })
+    }
+
+    @Test
+    fun `auto fallback announces primary provider metadata before streamed output`() = runTest {
+        val nanoInfo = LlmProviderInfo(
+            id = "gemini-nano",
+            label = "Gemini Nano (AICore)",
+            activeModelId = GEMINI_NANO_MODEL_ID,
+            contextLimitTokens = 4096,
+            toolCallingSupported = true,
+        )
+        val primary = FakeClient(
+            providerInfo = nanoInfo,
+            streamFactory = {
+                flow {
+                    emit(ChatStreamEvent.ContentDelta("nano"))
+                    emit(
+                        ChatStreamEvent.Completed(
+                            finishReason = "stop",
+                            contentChars = 4,
+                            reasoningChars = 0,
+                            truncated = false,
+                        ),
+                    )
+                }
+            },
+        )
+        val fallback = FakeClient()
+        val client = AutoFallbackLlmClient(primary, fallback)
+        val events = client.streamChat(
+            ChatRequest(model = GEMINI_NANO_MODEL_ID, messages = listOf(ChatMessage.user("hi"))),
+        ).toList()
+
+        assertEquals(3, events.size)
+        assertEquals(
+            ChatStreamEvent.ProviderSelected(
+                providerId = nanoInfo.id,
+                providerLabel = nanoInfo.label,
+                modelId = GEMINI_NANO_MODEL_ID,
+                fallbackUsed = false,
+            ),
+            events.first(),
+        )
+        assertEquals(ChatStreamEvent.ContentDelta("nano"), events[1])
+        assertTrue(fallback.requests.isEmpty())
+    }
+
+    @Test
+    fun `auto fallback combines primary and fallback errors when both fail`() = runTest {
+        val primary = FakeClient(
+            streamFactory = { flow { throw IOException("nano busy") } },
+        )
+        val fallback = FakeClient(
+            streamFactory = { flow { throw IOException("server down") } },
+        )
+        val client = AutoFallbackLlmClient(primary, fallback)
+
+        val error = runCatching {
+            client.streamChat(
+                ChatRequest(model = GEMINI_NANO_MODEL_ID, messages = listOf(ChatMessage.user("hi"))),
+            ).toList()
+        }.exceptionOrNull()
+
+        assertTrue(error is IOException)
+        assertTrue(error!!.message!!.contains("nano busy"))
+        assertTrue(error.message!!.contains("server down"))
     }
 
     @Test
@@ -145,7 +220,18 @@ class LlmProvidersTest {
 
         assertTrue(error is IOException)
         assertTrue(error!!.message!!.contains("quota exceeded"))
-        assertEquals(listOf(ChatStreamEvent.ContentDelta("partial")), events)
+        assertEquals(
+            listOf(
+                ChatStreamEvent.ProviderSelected(
+                    providerId = LOCAL_LLM_PROVIDER_INFO.id,
+                    providerLabel = LOCAL_LLM_PROVIDER_INFO.label,
+                    modelId = GEMINI_NANO_MODEL_ID,
+                    fallbackUsed = false,
+                ),
+                ChatStreamEvent.ContentDelta("partial"),
+            ),
+            events,
+        )
         assertTrue(fallback.requests.isEmpty())
     }
 

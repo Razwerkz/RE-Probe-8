@@ -12,6 +12,7 @@ import androidx.compose.material3.windowsizeclass.calculateWindowSizeClass
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -32,6 +33,7 @@ import com.redline.reprobe8.inference.InferencePlugin
 import com.redline.reprobe8.inference.InferencePromptRelay
 import com.redline.reprobe8.llm.AutoFallbackLlmClient
 import com.redline.reprobe8.llm.DEFAULT_LLM_BASE_URL
+import com.redline.reprobe8.llm.DelegatingLlmClient
 import com.redline.reprobe8.llm.LlmClient
 import com.redline.reprobe8.llm.LlmClientApi
 import com.redline.reprobe8.llm.LlmProviderKind
@@ -55,6 +57,7 @@ import com.redline.reprobe8.ui.SettingsSheet
 import com.redline.reprobe8.ui.theme.ReProbeTheme
 import com.redline.reprobe8.usb.UsbPlugin
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 
@@ -80,9 +83,11 @@ class MainActivity : ComponentActivity() {
 fun ReProbeApp(isUnfolded: Boolean) {
     val context = LocalContext.current.applicationContext
     val settingsRepository = remember { SettingsRepository(context) }
-    val llmBaseUrl by settingsRepository.llmBaseUrl.collectAsStateWithLifecycle(
-        initialValue = DEFAULT_LLM_BASE_URL,
-    )
+    val sharedBaseUrl = remember { MutableStateFlow(DEFAULT_LLM_BASE_URL) }
+    LaunchedEffect(settingsRepository) {
+        settingsRepository.llmBaseUrl.collect { sharedBaseUrl.value = it }
+    }
+    val llmBaseUrl by sharedBaseUrl.collectAsStateWithLifecycle()
     val providerMode by settingsRepository.llmProviderMode.collectAsStateWithLifecycle(
         initialValue = LlmProviderMode.AUTO,
     )
@@ -119,26 +124,57 @@ fun ReProbeApp(isUnfolded: Boolean) {
     val autoClient = remember(localLlmClient, nanoClient) {
         AutoFallbackLlmClient(primary = nanoClient, fallback = localLlmClient)
     }
-    val inferenceClient: LlmClientApi = when (selection.inference) {
+    val currentInferenceClient: LlmClientApi = when (selection.inference) {
         LlmProviderKind.GEMINI_NANO ->
             if (providerMode == LlmProviderMode.AUTO) autoClient else nanoClient
 
         LlmProviderKind.LOCAL_SERVER -> localLlmClient
     }
-    val hackingClient: LlmClientApi = when (selection.hacking) {
+    val currentHackingClient: LlmClientApi = when (selection.hacking) {
         LlmProviderKind.GEMINI_NANO ->
             if (providerMode == LlmProviderMode.AUTO) autoClient else nanoClient
 
         LlmProviderKind.LOCAL_SERVER -> localLlmClient
     }
-    val healthFlow = remember(inferenceClient) { inferenceClient.healthFlow() }
-    val serverStatus by healthFlow.collectAsStateWithLifecycle(
-        initialValue = ServerStatus.OFFLINE,
-    )
 
-    val plugins = remember(inferenceClient, hackingClient) {
+    // Stable holders so provider/AICore changes never recreate plugins or wipe screens.
+    val inferenceClient = remember { DelegatingLlmClient(currentInferenceClient) }
+    val hackingClient = remember { DelegatingLlmClient(currentHackingClient) }
+    SideEffect {
+        inferenceClient.update(currentInferenceClient)
+        hackingClient.update(currentHackingClient)
+    }
+
+    val sharedServerStatus = remember { MutableStateFlow(ServerStatus.OFFLINE) }
+    val sharedProviderInfo = remember { MutableStateFlow(inferenceClient.providerInfo) }
+    LaunchedEffect(inferenceClient) {
+        inferenceClient.healthFlow().collect { sharedServerStatus.value = it }
+    }
+    LaunchedEffect(inferenceClient) {
+        inferenceClient.providerInfoFlow().collect { sharedProviderInfo.value = it }
+    }
+    val serverStatus by sharedServerStatus.collectAsStateWithLifecycle()
+    val llmProviderInfo by sharedProviderInfo.collectAsStateWithLifecycle()
+
+    var selectedModeName by rememberSaveable { mutableStateOf<String?>(null) }
+    val showSettingsState = rememberSaveable { mutableStateOf(false) }
+    val scope = rememberCoroutineScope()
+
+    val plugins = remember {
         defaultPlugins(
-            inferencePlugin = InferencePlugin(inferenceClient),
+            inferencePlugin = InferencePlugin(
+                client = inferenceClient,
+                serverStatusFlow = sharedServerStatus,
+                providerInfoFlow = sharedProviderInfo,
+                baseUrlFlow = sharedBaseUrl,
+                onOpenSettings = { showSettingsState.value = true },
+                onRetryConnection = {
+                    scope.launch {
+                        sharedServerStatus.value = inferenceClient.checkHealth()
+                        nanoManager.refresh()
+                    }
+                },
+            ),
             selfDiagPlugin = SelfDiagPlugin(),
             usbPlugin = UsbPlugin(),
             hackingPlugin = HackingPlugin(hackingClient),
@@ -149,9 +185,6 @@ fun ReProbeApp(isUnfolded: Boolean) {
         )
     }
     val pluginsByMode = remember(plugins) { plugins.associateBy { it.mode } }
-    var selectedModeName by rememberSaveable { mutableStateOf<String?>(null) }
-    var showSettings by rememberSaveable { mutableStateOf(false) }
-    val scope = rememberCoroutineScope()
     val tetherServer = remember(context) {
         TetherServer(
             port = 8090,
@@ -166,7 +199,9 @@ fun ReProbeApp(isUnfolded: Boolean) {
         onDispose { tetherServer.stop() }
     }
 
-    val selectedPlugin = selectedModeName?.let { pluginsByMode[ProbeMode.valueOf(it)] }
+    val selectedPlugin = selectedModeName?.let { modeName ->
+        ProbeMode.entries.firstOrNull { it.name == modeName }?.let { pluginsByMode[it] }
+    }
     val sendToInference: (String) -> Unit = { prompt ->
         InferencePromptRelay.submit(prompt)
         selectedModeName = ProbeMode.INFERENCE.name
@@ -178,11 +213,11 @@ fun ReProbeApp(isUnfolded: Boolean) {
             serverStatus = serverStatus,
             safetyMode = safetyModeFor(plugins),
             llmBaseUrl = llmBaseUrl,
-            llmProviderInfo = inferenceClient.providerInfo,
+            llmProviderInfo = llmProviderInfo,
             isUnfolded = isUnfolded,
             onOpenSettings = {
                 tetherState = tetherController.refresh()
-                showSettings = true
+                showSettingsState.value = true
             },
             onPluginClick = { mode -> selectedModeName = mode.name },
         )
@@ -195,7 +230,7 @@ fun ReProbeApp(isUnfolded: Boolean) {
         )
     }
 
-    if (showSettings) {
+    if (showSettingsState.value) {
         SettingsSheet(
             currentBaseUrl = llmBaseUrl,
             providerMode = providerMode,
@@ -215,10 +250,10 @@ fun ReProbeApp(isUnfolded: Boolean) {
             },
             tetherRunning = tetherState.running,
             tetherError = tetherState.error,
-            onDismiss = { showSettings = false },
+            onDismiss = { showSettingsState.value = false },
             onSave = { url ->
                 scope.launch { settingsRepository.setLlmBaseUrl(url) }
-                showSettings = false
+                showSettingsState.value = false
             },
             onToggleTethering = {
                 tetherState = tetherController.toggle()

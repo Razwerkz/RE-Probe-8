@@ -1,11 +1,20 @@
 package com.redline.reprobe8.inference
 
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
+import android.net.Uri
+import android.provider.OpenableColumns
+import android.widget.Toast
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -15,6 +24,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
@@ -22,9 +32,12 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
@@ -39,6 +52,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
@@ -46,46 +60,66 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.redline.reprobe8.llm.DEFAULT_MAX_TOKENS
-import com.redline.reprobe8.llm.LlmProviderAvailability
-import com.redline.reprobe8.llm.LlmProviderInfo
 import com.redline.reprobe8.llm.LlmClientApi
 import com.redline.reprobe8.llm.LlmModel
+import com.redline.reprobe8.llm.LlmProviderAvailability
+import com.redline.reprobe8.llm.LlmProviderInfo
 import com.redline.reprobe8.llm.ModelLoadStatus
 import com.redline.reprobe8.llm.ServerStatus
 import com.redline.reprobe8.llm.isGeminiNano
 import com.redline.reprobe8.plugin.theme.ReProbeColors
+import java.io.ByteArrayOutputStream
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 import kotlin.math.roundToInt
+import kotlinx.coroutines.launch
 
 @Composable
 fun InferenceScreen(
     client: LlmClientApi,
+    serverStatus: ServerStatus,
+    providerInfo: LlmProviderInfo,
+    llmBaseUrl: String,
+    onOpenSettings: () -> Unit,
+    onRetryConnection: () -> Unit,
     initialPrompt: String? = null,
+    initialSourceLabel: String? = null,
     onPromptConsumed: () -> Unit = {},
     onSendToInference: (String) -> Unit = {},
     viewModel: InferenceViewModel = viewModel(
-        key = "inference-${client.hashCode()}",
+        key = "inference",
         factory = InferenceViewModel.factory(client),
     ),
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
-    val providerInfo by remember(client) { client.providerInfoFlow() }.collectAsStateWithLifecycle(
-        initialValue = client.providerInfo,
-    )
-    val serverStatus by remember(client) { client.healthFlow() }.collectAsStateWithLifecycle(
-        initialValue = ServerStatus.OFFLINE,
-    )
+    val context = LocalContext.current
+    val clipboard = remember(context) {
+        context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+    }
+    val scope = rememberCoroutineScope()
 
-    LaunchedEffect(initialPrompt) {
+    fun copyText(text: String, feedback: String = "Copied") {
+        clipboard?.setPrimaryClip(ClipData.newPlainText("RE Probe 8", text))
+        Toast.makeText(context, feedback, Toast.LENGTH_SHORT).show()
+    }
+
+    LaunchedEffect(initialPrompt, initialSourceLabel) {
         if (!initialPrompt.isNullOrBlank()) {
-            viewModel.consumeInitialPrompt(initialPrompt)
+            viewModel.consumeInitialPrompt(initialPrompt, initialSourceLabel)
             onPromptConsumed()
         }
     }
@@ -93,6 +127,51 @@ fun InferenceScreen(
     val listState = rememberLazyListState()
     val lastMessage = state.messages.lastOrNull()
     var autoFollow by remember { mutableStateOf(true) }
+    var searchOpen by rememberSaveable { mutableStateOf(false) }
+    var searchQuery by rememberSaveable { mutableStateOf("") }
+    var searchOnlyMatches by rememberSaveable { mutableStateOf(false) }
+    var currentMatchPosition by rememberSaveable { mutableStateOf(-1) }
+    var showContextDialog by rememberSaveable { mutableStateOf(false) }
+    var showPromptDialog by rememberSaveable { mutableStateOf(false) }
+    var editingMessageId by rememberSaveable { mutableStateOf<Long?>(null) }
+
+    val searchMatches = remember(state.messages, searchQuery) {
+        searchConversation(state.messages, searchQuery)
+    }
+    val searchActive = searchOpen && searchQuery.isNotBlank()
+    val displayedMessages = remember(state.messages, searchMatches, searchOnlyMatches, searchActive) {
+        if (searchActive && searchOnlyMatches) {
+            val matchIds = searchMatches.map { it.messageId }.toSet()
+            state.messages.filter { it.id in matchIds }
+        } else {
+            state.messages
+        }
+    }
+
+    fun jumpToMatch(position: Int) {
+        val match = searchMatches.getOrNull(position) ?: return
+        currentMatchPosition = position
+        val targetIndex = if (searchActive && searchOnlyMatches) {
+            displayedMessages.indexOfFirst { it.id == match.messageId }
+        } else {
+            state.messages.indexOfFirst { it.id == match.messageId }
+        }
+        if (targetIndex >= 0) {
+            autoFollow = false
+            scope.launch { listState.animateScrollToItem(targetIndex) }
+        }
+    }
+
+    val attachmentLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.OpenDocument(),
+    ) { uri ->
+        if (uri != null) {
+            when (val result = readAttachment(context, uri)) {
+                is AttachmentReadResult.Success -> viewModel.attachTextFile(result.name, result.bytes)
+                is AttachmentReadResult.Failure -> viewModel.handleAttachmentReadFailure(result.message)
+            }
+        }
+    }
 
     LaunchedEffect(state.messages.isEmpty(), lastMessage?.id) {
         val resetToTail = state.messages.isEmpty() ||
@@ -121,15 +200,21 @@ fun InferenceScreen(
         }
     }
 
+    LaunchedEffect(searchQuery) {
+        currentMatchPosition = -1
+        if (searchQuery.isNotBlank()) autoFollow = false
+    }
+
     LaunchedEffect(
-        state.messages.size,
+        displayedMessages.size,
         lastMessage?.content?.length,
         lastMessage?.reasoning?.length,
         autoFollow,
+        searchActive,
     ) {
-        if (autoFollow && !listState.isScrollInProgress && state.messages.isNotEmpty()) {
+        if (autoFollow && !searchActive && !listState.isScrollInProgress && displayedMessages.isNotEmpty()) {
             listState.scrollToItem(
-                index = state.messages.lastIndex,
+                index = displayedMessages.lastIndex,
                 scrollOffset = Int.MAX_VALUE,
             )
         }
@@ -148,7 +233,51 @@ fun InferenceScreen(
             onRefreshModels = viewModel::refreshModels,
             onSelectMaxTokens = viewModel::selectMaxTokens,
             onNewSession = viewModel::newSession,
+            onOpenContext = { showContextDialog = true },
+            onOpenSystemPrompt = { showPromptDialog = true },
+            onToggleReasoningDefault = { viewModel.setShowReasoningByDefault(!state.showReasoningByDefault) },
+            onCopyConversation = {
+                copyText(conversationToMarkdown(state.messages), "Conversation copied")
+            },
+            onToggleSearch = {
+                searchOpen = !searchOpen
+                if (!searchOpen) {
+                    searchQuery = ""
+                    searchOnlyMatches = false
+                    currentMatchPosition = -1
+                }
+            },
         )
+
+        if (searchOpen) {
+            SearchPanel(
+                query = searchQuery,
+                onQueryChange = { searchQuery = it },
+                onlyMatches = searchOnlyMatches,
+                onToggleOnlyMatches = { searchOnlyMatches = !searchOnlyMatches },
+                matchCount = searchMatches.size,
+                currentPosition = currentMatchPosition,
+                onPrevious = {
+                    val next = nextSearchMatchPosition(currentMatchPosition, searchMatches.size, forward = false)
+                    jumpToMatch(next)
+                },
+                onNext = {
+                    val next = nextSearchMatchPosition(currentMatchPosition, searchMatches.size, forward = true)
+                    jumpToMatch(next)
+                },
+                onLatest = {
+                    searchQuery = ""
+                    searchOnlyMatches = false
+                    currentMatchPosition = -1
+                    autoFollow = true
+                    scope.launch {
+                        if (state.messages.isNotEmpty()) {
+                            listState.scrollToItem(state.messages.lastIndex, Int.MAX_VALUE)
+                        }
+                    }
+                },
+            )
+        }
 
         Box(modifier = Modifier.weight(1f)) {
             if (state.messages.isEmpty()) {
@@ -156,6 +285,13 @@ fun InferenceScreen(
                     state = state,
                     providerInfo = providerInfo,
                     serverStatus = serverStatus,
+                    llmBaseUrl = llmBaseUrl,
+                    onOpenSettings = onOpenSettings,
+                    onRetryConnection = {
+                        onRetryConnection()
+                        viewModel.refreshModels()
+                    },
+                    onApplyPromptTemplate = viewModel::applyPromptTemplate,
                 )
             } else {
                 LazyColumn(
@@ -183,12 +319,31 @@ fun InferenceScreen(
                     contentPadding = PaddingValues(horizontal = 12.dp, vertical = 12.dp),
                     verticalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
-                    items(state.messages, key = { it.id }) { message ->
+                    items(displayedMessages, key = { it.id }) { message ->
+                        val isLast = message.id == lastMessage?.id
                         MessageBubble(
                             message = message,
-                            isStreaming = state.isStreaming && message.id == lastMessage?.id,
-                            loadingModelId = if (message.id == lastMessage?.id) state.loadingModelId else null,
+                            isStreaming = state.isStreaming && isLast,
+                            loadingModelId = if (isLast) state.loadingModelId else null,
+                            reasoningExpanded = state.isReasoningExpanded(message.id),
+                            onToggleReasoning = { viewModel.toggleMessageReasoning(message.id) },
                             onRetryTruncated = { viewModel.retryTruncated() },
+                            actionsEnabled = !state.isStreaming,
+                            onCopy = {
+                                copyText(messageCopyText(message), "Message copied")
+                            },
+                            onEdit = if (message.role == ChatRole.USER) {
+                                { editingMessageId = message.id }
+                            } else {
+                                null
+                            },
+                            onRegenerate = if (message.role == ChatRole.ASSISTANT) {
+                                { viewModel.regenerateAssistant(message.id) }
+                            } else {
+                                null
+                            },
+                            onDelete = { viewModel.deleteMessage(message.id) },
+                            onCopyCode = { code -> copyText(code, "Code copied") },
                         )
                     }
                 }
@@ -198,10 +353,155 @@ fun InferenceScreen(
         Composer(
             input = state.input,
             isStreaming = state.isStreaming,
+            hasMessages = state.messages.isNotEmpty(),
+            pendingAttachment = state.pendingAttachment,
+            attachmentError = state.attachmentError,
+            currentSourceLabel = state.currentSourceLabel,
             onInputChange = viewModel::updateInput,
             onSend = { viewModel.sendMessage() },
             onStop = viewModel::stopGeneration,
+            onAttach = {
+                attachmentLauncher.launch(
+                    arrayOf("text/*", "application/json", "application/x-markdown", "application/octet-stream"),
+                )
+            },
+            onClearAttachment = viewModel::clearAttachment,
+            onApplyPromptTemplate = viewModel::applyPromptTemplate,
         )
+    }
+
+    val editingMessage = editingMessageId?.let { id ->
+        state.messages.firstOrNull { it.id == id && it.role == ChatRole.USER }
+    }
+    if (editingMessage != null) {
+        var editText by remember(editingMessage.id) { mutableStateOf(editingMessage.content) }
+        AlertDialog(
+            onDismissRequest = { editingMessageId = null },
+            title = {
+                Text(text = "EDIT MESSAGE", style = MaterialTheme.typography.titleMedium)
+            },
+            text = {
+                OutlinedTextField(
+                    value = editText,
+                    onValueChange = { editText = it },
+                    modifier = Modifier.fillMaxWidth(),
+                    textStyle = MaterialTheme.typography.bodyMedium,
+                    minLines = 3,
+                    maxLines = 8,
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        viewModel.editAndResend(editingMessage.id, editText)
+                        editingMessageId = null
+                    },
+                    enabled = editText.isNotBlank() && !state.isStreaming,
+                ) {
+                    Text("RESEND", style = MaterialTheme.typography.labelMedium)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { editingMessageId = null }) {
+                    Text("CANCEL", style = MaterialTheme.typography.labelMedium)
+                }
+            },
+        )
+    }
+
+    if (showContextDialog) {
+        ContextDialog(
+            state = state,
+            onDismiss = { showContextDialog = false },
+            onTogglePinned = viewModel::togglePinned,
+            onRemoveFromContext = viewModel::removeFromContext,
+            onRestoreToContext = viewModel::restoreToContext,
+        )
+    }
+
+    if (showPromptDialog) {
+        SystemPromptDialog(
+            state = state,
+            onSelectPreset = viewModel::setSystemPromptPreset,
+            onCustomChange = viewModel::setCustomSystemPrompt,
+            onDismiss = { showPromptDialog = false },
+        )
+    }
+}
+
+@Composable
+private fun SearchPanel(
+    query: String,
+    onQueryChange: (String) -> Unit,
+    onlyMatches: Boolean,
+    onToggleOnlyMatches: () -> Unit,
+    matchCount: Int,
+    currentPosition: Int,
+    onPrevious: () -> Unit,
+    onNext: () -> Unit,
+    onLatest: () -> Unit,
+) {
+    Surface(
+        modifier = Modifier.fillMaxWidth(),
+        color = ReProbeColors.Steel,
+        contentColor = ReProbeColors.TextPrimary,
+    ) {
+        Column(modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)) {
+            OutlinedTextField(
+                value = query,
+                onValueChange = onQueryChange,
+                modifier = Modifier.fillMaxWidth(),
+                placeholder = {
+                    Text(
+                        text = "Search messages…",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = ReProbeColors.TextSecondary,
+                    )
+                },
+                textStyle = MaterialTheme.typography.bodySmall,
+                singleLine = true,
+            )
+            Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    text = if (matchCount == 0) "0 / 0" else "${currentPosition + 1} / $matchCount",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = ReProbeColors.TextSecondary,
+                )
+                Spacer(Modifier.width(8.dp))
+                TextButton(
+                    onClick = onToggleOnlyMatches,
+                    enabled = query.isNotBlank(),
+                    contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp),
+                ) {
+                    Text(
+                        text = if (onlyMatches) "ONLY MATCHES: ON" else "ONLY MATCHES: OFF",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = if (onlyMatches) ReProbeColors.Crimson else ReProbeColors.TextSecondary,
+                    )
+                }
+                Spacer(Modifier.weight(1f))
+                TextButton(
+                    onClick = onPrevious,
+                    enabled = matchCount > 0,
+                    contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp),
+                ) {
+                    Text("PREV", style = MaterialTheme.typography.labelSmall, color = ReProbeColors.TextSecondary)
+                }
+                TextButton(
+                    onClick = onNext,
+                    enabled = matchCount > 0,
+                    contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp),
+                ) {
+                    Text("NEXT", style = MaterialTheme.typography.labelSmall, color = ReProbeColors.TextSecondary)
+                }
+                TextButton(
+                    onClick = onLatest,
+                    contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp),
+                ) {
+                    Text("LATEST", style = MaterialTheme.typography.labelSmall, color = ReProbeColors.Crimson)
+                }
+            }
+        }
     }
 }
 
@@ -213,6 +513,11 @@ private fun InferenceControls(
     onRefreshModels: () -> Unit,
     onSelectMaxTokens: (Int) -> Unit,
     onNewSession: () -> Unit,
+    onOpenContext: () -> Unit,
+    onOpenSystemPrompt: () -> Unit,
+    onToggleReasoningDefault: () -> Unit,
+    onCopyConversation: () -> Unit,
+    onToggleSearch: () -> Unit,
 ) {
     Surface(
         modifier = Modifier.fillMaxWidth(),
@@ -282,6 +587,16 @@ private fun InferenceControls(
                 )
             }
 
+            val budgetStatus = state.contextBudgetStatus
+            if (budgetStatus.message != null) {
+                Spacer(Modifier.height(6.dp))
+                Text(
+                    text = budgetStatus.message,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = ReProbeColors.Danger,
+                )
+            }
+
             Spacer(Modifier.height(8.dp))
 
             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -332,6 +647,53 @@ private fun InferenceControls(
                             RoundedCornerShape(2.dp),
                         ),
                 )
+            }
+            Spacer(Modifier.height(4.dp))
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState()),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                TextButton(
+                    onClick = onOpenContext,
+                    contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp),
+                ) {
+                    Text("CONTEXT DETAILS", style = MaterialTheme.typography.labelSmall, color = ReProbeColors.TextSecondary)
+                }
+                TextButton(
+                    onClick = onOpenSystemPrompt,
+                    contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp),
+                ) {
+                    Text("SYSTEM PROMPT", style = MaterialTheme.typography.labelSmall, color = ReProbeColors.TextSecondary)
+                }
+                TextButton(
+                    onClick = onToggleReasoningDefault,
+                    contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp),
+                ) {
+                    Text(
+                        text = if (state.showReasoningByDefault) "REASONING: ON" else "REASONING: OFF",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = ReProbeColors.TextSecondary,
+                    )
+                }
+                TextButton(
+                    onClick = onToggleSearch,
+                    contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp),
+                ) {
+                    Text("SEARCH", style = MaterialTheme.typography.labelSmall, color = ReProbeColors.TextSecondary)
+                }
+                TextButton(
+                    onClick = onCopyConversation,
+                    enabled = state.messages.isNotEmpty(),
+                    contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp),
+                ) {
+                    Text(
+                        text = "COPY CHAT",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = if (state.messages.isNotEmpty()) ReProbeColors.TextSecondary else ReProbeColors.Border,
+                    )
+                }
             }
         }
     }
@@ -544,11 +906,16 @@ private fun EmptyChatState(
     state: InferenceUiState,
     providerInfo: LlmProviderInfo,
     serverStatus: ServerStatus,
+    llmBaseUrl: String,
+    onOpenSettings: () -> Unit,
+    onRetryConnection: () -> Unit,
+    onApplyPromptTemplate: (PromptTemplate) -> Unit,
 ) {
     val readiness = inferenceReadiness(providerInfo, serverStatus)
     Column(
         modifier = Modifier
             .fillMaxSize()
+            .verticalScroll(rememberScrollState())
             .padding(20.dp),
     ) {
         Text(
@@ -568,6 +935,61 @@ private fun EmptyChatState(
             style = MaterialTheme.typography.bodyMedium,
             color = ReProbeColors.TextSecondary,
         )
+        val endpoint = offlineEndpointText(providerInfo, llmBaseUrl)
+        if (!readiness.ready && endpoint != null) {
+            Spacer(Modifier.height(8.dp))
+            Text(
+                text = endpoint,
+                style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
+                color = ReProbeColors.TextSecondary,
+            )
+        }
+        Spacer(Modifier.height(12.dp))
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            OutlinedButton(
+                onClick = onOpenSettings,
+                modifier = Modifier.weight(1f),
+                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
+            ) {
+                Text("OPEN SETTINGS", style = MaterialTheme.typography.labelSmall)
+            }
+            OutlinedButton(
+                onClick = onRetryConnection,
+                enabled = !state.isRefreshingModels,
+                modifier = Modifier.weight(1f),
+                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
+            ) {
+                Text(
+                    text = if (state.isRefreshingModels) "RETRYING…" else "RETRY CONNECTION",
+                    style = MaterialTheme.typography.labelSmall,
+                )
+            }
+        }
+        Spacer(Modifier.height(20.dp))
+        Text(
+            text = "QUICK PROMPTS // EDITABLE TEMPLATES",
+            style = MaterialTheme.typography.labelSmall,
+            color = ReProbeColors.Crimson,
+        )
+        Spacer(Modifier.height(8.dp))
+        QUICK_PROMPT_TEMPLATES.forEach { template ->
+            OutlinedButton(
+                onClick = { onApplyPromptTemplate(template) },
+                modifier = Modifier.fillMaxWidth(),
+                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
+            ) {
+                Text(
+                    text = template.title,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = ReProbeColors.TextPrimary,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            }
+            Spacer(Modifier.height(6.dp))
+        }
     }
 }
 
@@ -576,7 +998,15 @@ private fun MessageBubble(
     message: ChatUiMessage,
     isStreaming: Boolean,
     loadingModelId: String?,
+    reasoningExpanded: Boolean,
+    onToggleReasoning: () -> Unit,
     onRetryTruncated: () -> Unit,
+    actionsEnabled: Boolean,
+    onCopy: () -> Unit,
+    onEdit: (() -> Unit)?,
+    onRegenerate: (() -> Unit)?,
+    onDelete: () -> Unit,
+    onCopyCode: (String) -> Unit,
 ) {
     val isUser = message.role == ChatRole.USER
     Box(
@@ -594,86 +1024,299 @@ private fun MessageBubble(
         ) {
             Column(modifier = Modifier.padding(11.dp)) {
                 if (isUser) {
+                    if (message.sourceLabel != null) {
+                        Text(
+                            text = inferenceSourceChip(message.sourceLabel),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = ReProbeColors.Crimson,
+                        )
+                        Spacer(Modifier.height(4.dp))
+                    }
                     Text(
                         text = message.content,
                         style = MaterialTheme.typography.bodyMedium,
                         color = ReProbeColors.TextPrimary,
                     )
-                    return@Column
+                } else {
+                    if (loadingModelId != null) {
+                        Text(
+                            text = "Loading $loadingModelId...",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = ReProbeColors.Warning,
+                        )
+                    }
+
+                    if (message.fallbackUsed) {
+                        if (loadingModelId != null) Spacer(Modifier.height(4.dp))
+                        Text(
+                            text = "Fallback: ${message.providerLabel ?: message.actualModelId ?: "local"}",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = ReProbeColors.Warning,
+                        )
+                    }
+
+                    if (message.reasoning.isNotEmpty()) {
+                        Spacer(
+                            Modifier.height(
+                                if (loadingModelId != null || message.fallbackUsed) 8.dp else 0.dp,
+                            ),
+                        )
+                        ThinkingBlock(
+                            reasoning = message.reasoning,
+                            streaming = isStreaming && message.content.isEmpty(),
+                            expanded = reasoningExpanded,
+                            onToggle = onToggleReasoning,
+                        )
+                    }
+
+                    if (message.content.isNotEmpty()) {
+                        if (message.reasoning.isNotEmpty()) Spacer(Modifier.height(8.dp))
+                        MarkdownContent(
+                            content = message.content,
+                            streaming = isStreaming,
+                            onCopyCode = onCopyCode,
+                        )
+                    } else if (isStreaming && message.reasoning.isEmpty() && loadingModelId == null) {
+                        Text(
+                            text = "▌",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = ReProbeColors.Crimson,
+                        )
+                    }
+
+                    if (message.truncated) {
+                        Spacer(Modifier.height(8.dp))
+                        TruncationBanner(
+                            suggestedMaxTokens = message.suggestedMaxTokens ?: DEFAULT_MAX_TOKENS,
+                            onRetry = onRetryTruncated,
+                        )
+                    }
+
+                    if (message.stopped) {
+                        Spacer(Modifier.height(6.dp))
+                        Text(
+                            text = "STOPPED // Generation cancelled.",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = ReProbeColors.Warning,
+                        )
+                    }
+
+                    if (message.error != null) {
+                        Spacer(Modifier.height(6.dp))
+                        Text(
+                            text = "ERROR // ${message.error}",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = ReProbeColors.Danger,
+                        )
+                    }
+
+                    if (message.stats != null) {
+                        Spacer(Modifier.height(6.dp))
+                        Text(
+                            text = formatGenerationStats(message.stats),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = ReProbeColors.TextSecondary,
+                        )
+                    }
+
+                    if (
+                        !isStreaming &&
+                        loadingModelId == null &&
+                        message.error == null &&
+                        !message.truncated &&
+                        !message.stopped &&
+                        message.content.isEmpty() &&
+                        message.reasoning.isEmpty()
+                    ) {
+                        Text(
+                            text = "No content returned.",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = ReProbeColors.TextSecondary,
+                        )
+                    }
                 }
 
-                if (loadingModelId != null) {
+                Spacer(Modifier.height(4.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    TextButton(
+                        onClick = onCopy,
+                        enabled = actionsEnabled && messageCopyText(message).isNotBlank(),
+                        contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp),
+                    ) {
+                        Text("COPY", style = MaterialTheme.typography.labelSmall, color = ReProbeColors.TextSecondary)
+                    }
+                    if (onEdit != null) {
+                        TextButton(
+                            onClick = onEdit,
+                            enabled = actionsEnabled,
+                            contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp),
+                        ) {
+                            Text("EDIT", style = MaterialTheme.typography.labelSmall, color = ReProbeColors.TextSecondary)
+                        }
+                    }
+                    if (onRegenerate != null) {
+                        val retryLabel = if (message.error != null || message.stopped || message.truncated) "RETRY" else "REGENERATE"
+                        TextButton(
+                            onClick = onRegenerate,
+                            enabled = actionsEnabled,
+                            contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp),
+                        ) {
+                            Text(retryLabel, style = MaterialTheme.typography.labelSmall, color = ReProbeColors.TextSecondary)
+                        }
+                    }
+                    Spacer(Modifier.weight(1f))
+                    TextButton(
+                        onClick = onDelete,
+                        enabled = actionsEnabled,
+                        contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp),
+                    ) {
+                        Text("DELETE", style = MaterialTheme.typography.labelSmall, color = ReProbeColors.Danger)
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun MarkdownContent(
+    content: String,
+    streaming: Boolean,
+    onCopyCode: (String) -> Unit,
+) {
+    val blocks = remember(content) { parseChatMarkdown(content) }
+    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        blocks.forEach { block ->
+            when (block) {
+                is MarkdownBlock.Heading -> {
+                    val style = when (block.level) {
+                        1 -> MaterialTheme.typography.titleMedium
+                        2 -> MaterialTheme.typography.titleSmall
+                        else -> MaterialTheme.typography.labelLarge
+                    }
                     Text(
-                        text = "Loading $loadingModelId...",
-                        style = MaterialTheme.typography.labelMedium,
-                        color = ReProbeColors.Warning,
+                        text = inlineMarkdown(block.text),
+                        style = style,
+                        color = ReProbeColors.TextPrimary,
                     )
                 }
 
-                if (message.reasoning.isNotEmpty()) {
-                    Spacer(Modifier.height(if (loadingModelId != null) 8.dp else 0.dp))
-                    ThinkingBlock(
-                        reasoning = message.reasoning,
-                        streaming = isStreaming && message.content.isEmpty(),
-                    )
-                }
-
-                if (message.content.isNotEmpty()) {
-                    if (message.reasoning.isNotEmpty()) Spacer(Modifier.height(8.dp))
+                is MarkdownBlock.Paragraph -> {
                     Text(
-                        text = message.content + if (isStreaming) "▌" else "",
+                        text = inlineMarkdown(block.text),
                         style = MaterialTheme.typography.bodyMedium,
                         color = ReProbeColors.TextPrimary,
                     )
-                } else if (isStreaming && message.reasoning.isEmpty() && loadingModelId == null) {
-                    Text(
-                        text = "▌",
-                        style = MaterialTheme.typography.labelMedium,
-                        color = ReProbeColors.Crimson,
-                    )
                 }
 
-                if (message.truncated) {
-                    Spacer(Modifier.height(8.dp))
-                    TruncationBanner(
-                        suggestedMaxTokens = message.suggestedMaxTokens ?: DEFAULT_MAX_TOKENS,
-                        onRetry = onRetryTruncated,
-                    )
+                is MarkdownBlock.BulletList -> {
+                    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        block.items.forEach { item ->
+                            Row {
+                                Text(
+                                    text = "• ",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = ReProbeColors.TextSecondary,
+                                )
+                                Text(
+                                    text = inlineMarkdown(item),
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = ReProbeColors.TextPrimary,
+                                )
+                            }
+                        }
+                    }
                 }
 
-                if (message.stopped) {
-                    Spacer(Modifier.height(6.dp))
-                    Text(
-                        text = "STOPPED // Generation cancelled.",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = ReProbeColors.Warning,
-                    )
+                is MarkdownBlock.NumberedList -> {
+                    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        block.items.forEachIndexed { index, item ->
+                            Row {
+                                Text(
+                                    text = "${index + 1}. ",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = ReProbeColors.TextSecondary,
+                                )
+                                Text(
+                                    text = inlineMarkdown(item),
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = ReProbeColors.TextPrimary,
+                                )
+                            }
+                        }
+                    }
                 }
 
-                if (message.error != null) {
-                    Spacer(Modifier.height(6.dp))
-                    Text(
-                        text = "ERROR // ${message.error}",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = ReProbeColors.Danger,
-                    )
+                is MarkdownBlock.CodeBlock -> {
+                    Surface(
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(6.dp),
+                        color = ReProbeColors.Charcoal,
+                        border = BorderStroke(1.dp, ReProbeColors.Border),
+                    ) {
+                        Column(modifier = Modifier.padding(8.dp)) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Text(
+                                    text = (block.language ?: "code").uppercase(),
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = ReProbeColors.TextSecondary,
+                                )
+                                Spacer(Modifier.weight(1f))
+                                TextButton(
+                                    onClick = { onCopyCode(block.code) },
+                                    contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp),
+                                ) {
+                                    Text(
+                                        text = "COPY",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = ReProbeColors.Crimson,
+                                    )
+                                }
+                            }
+                            Text(
+                                text = block.code,
+                                style = MaterialTheme.typography.labelSmall.copy(
+                                    fontFamily = FontFamily.Monospace,
+                                    lineHeight = 16.sp,
+                                ),
+                                color = ReProbeColors.TextPrimary,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .horizontalScroll(rememberScrollState()),
+                            )
+                        }
+                    }
                 }
+            }
+        }
+        if (streaming) {
+            Text(
+                text = "▌",
+                style = MaterialTheme.typography.labelMedium,
+                color = ReProbeColors.Crimson,
+            )
+        }
+    }
+}
 
-                if (
-                    !isStreaming &&
-                    loadingModelId == null &&
-                    message.error == null &&
-                    !message.truncated &&
-                    !message.stopped &&
-                    message.content.isEmpty() &&
-                    message.reasoning.isEmpty()
-                ) {
-                    Text(
-                        text = "No content returned.",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = ReProbeColors.TextSecondary,
-                    )
-                }
+private fun inlineMarkdown(text: String): AnnotatedString = buildAnnotatedString {
+    parseMarkdownInline(text).forEach { segment ->
+        when (segment) {
+            is MarkdownInline.Text -> append(segment.text)
+            is MarkdownInline.Code -> withStyle(
+                SpanStyle(
+                    fontFamily = FontFamily.Monospace,
+                    background = ReProbeColors.Charcoal,
+                    color = ReProbeColors.TextPrimary,
+                ),
+            ) {
+                append(segment.text)
             }
         }
     }
@@ -683,8 +1326,9 @@ private fun MessageBubble(
 private fun ThinkingBlock(
     reasoning: String,
     streaming: Boolean,
+    expanded: Boolean,
+    onToggle: () -> Unit,
 ) {
-    var expanded by rememberSaveable { mutableStateOf(true) }
     Column(
         modifier = Modifier
             .fillMaxWidth()
@@ -694,7 +1338,7 @@ private fun ThinkingBlock(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .clickable { expanded = !expanded }
+                .clickable(onClick = onToggle)
                 .padding(horizontal = 9.dp, vertical = 6.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
@@ -759,51 +1403,428 @@ private fun TruncationBanner(
 private fun Composer(
     input: String,
     isStreaming: Boolean,
+    hasMessages: Boolean,
+    pendingAttachment: AttachedText?,
+    attachmentError: String?,
+    currentSourceLabel: String?,
     onInputChange: (String) -> Unit,
     onSend: () -> Unit,
     onStop: () -> Unit,
+    onAttach: () -> Unit,
+    onClearAttachment: () -> Unit,
+    onApplyPromptTemplate: (PromptTemplate) -> Unit,
 ) {
     Surface(
         modifier = Modifier.fillMaxWidth(),
         color = ReProbeColors.Steel,
         contentColor = ReProbeColors.TextPrimary,
     ) {
-        Row(
+        Column(
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(horizontal = 10.dp, vertical = 8.dp),
-            verticalAlignment = Alignment.Bottom,
         ) {
-            OutlinedTextField(
-                value = input,
-                onValueChange = onInputChange,
-                modifier = Modifier.weight(1f),
-                placeholder = {
+            if (currentSourceLabel != null) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Surface(
+                        shape = RoundedCornerShape(4.dp),
+                        color = ReProbeColors.Charcoal,
+                        border = BorderStroke(1.dp, ReProbeColors.Crimson.copy(alpha = 0.6f)),
+                    ) {
+                        Text(
+                            text = inferenceSourceChip(currentSourceLabel),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = ReProbeColors.Crimson,
+                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 3.dp),
+                        )
+                    }
+                }
+                val suggestions = sourceFollowUpSuggestions(currentSourceLabel)
+                if (suggestions.isNotEmpty() && !isStreaming) {
+                    Spacer(Modifier.height(4.dp))
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        suggestions.forEach { suggestion ->
+                            OutlinedButton(
+                                onClick = { onApplyPromptTemplate(suggestion) },
+                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                            ) {
+                                Text(
+                                    text = suggestion.title,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = ReProbeColors.TextPrimary,
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+            if (!isStreaming && hasMessages && currentSourceLabel == null) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    QUICK_PROMPT_TEMPLATES.forEach { template ->
+                        OutlinedButton(
+                            onClick = { onApplyPromptTemplate(template) },
+                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                        ) {
+                            Text(
+                                text = template.title,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = ReProbeColors.TextPrimary,
+                            )
+                        }
+                    }
+                }
+                Spacer(Modifier.height(6.dp))
+            }
+            if (pendingAttachment != null) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
                     Text(
-                        text = "Ask the local model…",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = ReProbeColors.TextSecondary,
+                        text = "Attached: ${pendingAttachment.name} (${pendingAttachment.byteSize} bytes)",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = ReProbeColors.TextPrimary,
+                        modifier = Modifier.weight(1f),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
                     )
-                },
-                textStyle = MaterialTheme.typography.bodyMedium,
-                maxLines = 4,
-                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
-                keyboardActions = KeyboardActions(onSend = { onSend() }),
-            )
-            Spacer(Modifier.width(8.dp))
-            Button(
-                onClick = if (isStreaming) onStop else onSend,
-                enabled = isStreaming || input.isNotBlank(),
-                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 12.dp),
-            ) {
+                    TextButton(
+                        onClick = onClearAttachment,
+                        contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp),
+                    ) {
+                        Text("REMOVE", style = MaterialTheme.typography.labelSmall, color = ReProbeColors.Danger)
+                    }
+                }
+            }
+            if (attachmentError != null) {
                 Text(
-                    text = if (isStreaming) "STOP" else "SEND",
-                    style = MaterialTheme.typography.labelMedium,
-                    color = Color.White,
+                    text = attachmentError,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = ReProbeColors.Danger,
                 )
+                Spacer(Modifier.height(4.dp))
+            }
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.Bottom,
+            ) {
+                TextButton(
+                    onClick = onAttach,
+                    enabled = !isStreaming,
+                    contentPadding = PaddingValues(horizontal = 6.dp, vertical = 8.dp),
+                ) {
+                    Text("ATTACH", style = MaterialTheme.typography.labelSmall, color = ReProbeColors.TextSecondary)
+                }
+                OutlinedTextField(
+                    value = input,
+                    onValueChange = onInputChange,
+                    modifier = Modifier.weight(1f),
+                    placeholder = {
+                        Text(
+                            text = "Ask the local model…",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = ReProbeColors.TextSecondary,
+                        )
+                    },
+                    textStyle = MaterialTheme.typography.bodyMedium,
+                    maxLines = 4,
+                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
+                    keyboardActions = KeyboardActions(onSend = { onSend() }),
+                )
+                Spacer(Modifier.width(8.dp))
+                Button(
+                    onClick = if (isStreaming) onStop else onSend,
+                    enabled = isStreaming || input.isNotBlank() || pendingAttachment != null,
+                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 12.dp),
+                ) {
+                    Text(
+                        text = if (isStreaming) "STOP" else "SEND",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = Color.White,
+                    )
+                }
             }
         }
     }
+}
+
+@Composable
+private fun ContextDialog(
+    state: InferenceUiState,
+    onDismiss: () -> Unit,
+    onTogglePinned: (Long) -> Unit,
+    onRemoveFromContext: (Long) -> Unit,
+    onRestoreToContext: (Long) -> Unit,
+) {
+    val plan = remember(
+        state.messages,
+        state.effectiveSystemPrompt,
+        state.selectedModel,
+        state.pinnedMessageIds,
+        state.excludedMessageIds,
+    ) {
+        buildContextPlan(
+            uiMessages = state.messages,
+            systemPrompt = state.effectiveSystemPrompt,
+            model = state.selectedModel,
+            pinnedMessageIds = state.pinnedMessageIds,
+            excludedMessageIds = state.excludedMessageIds,
+        )
+    }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = {
+            Text(text = "CONTEXT WINDOW", style = MaterialTheme.typography.titleMedium)
+        },
+        text = {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(max = 420.dp)
+                    .verticalScroll(rememberScrollState()),
+            ) {
+                Text(
+                    text = "Included ${plan.includedTokens} / ${plan.budgetTokens} budget tokens (model ${plan.contextLimitTokens})",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = ReProbeColors.TextPrimary,
+                )
+                Spacer(Modifier.height(4.dp))
+                Text(
+                    text = "Pinned messages survive trimming. Remove-from-context keeps the bubble visible but omits it from requests.",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = ReProbeColors.TextSecondary,
+                )
+                Spacer(Modifier.height(8.dp))
+                if (plan.entries.isEmpty()) {
+                    Text(
+                        text = "No messages yet.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = ReProbeColors.TextSecondary,
+                    )
+                }
+                plan.entries.forEach { entry ->
+                    Surface(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(vertical = 4.dp),
+                        shape = RoundedCornerShape(6.dp),
+                        color = ReProbeColors.Charcoal,
+                        border = BorderStroke(1.dp, ReProbeColors.Border),
+                    ) {
+                        Column(modifier = Modifier.padding(8.dp)) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Text(
+                                    text = entry.role.name,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = if (entry.role == ChatRole.USER) ReProbeColors.Crimson else ReProbeColors.Online,
+                                )
+                                Spacer(Modifier.weight(1f))
+                                val status = when {
+                                    entry.excluded -> "EXCLUDED"
+                                    !entry.included -> "TRIMMED"
+                                    entry.pinned -> "PINNED · INCLUDED"
+                                    else -> "INCLUDED"
+                                }
+                                Text(
+                                    text = status,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = when {
+                                        entry.excluded -> ReProbeColors.Danger
+                                        !entry.included -> ReProbeColors.Warning
+                                        else -> ReProbeColors.Online
+                                    },
+                                )
+                            }
+                            Spacer(Modifier.height(3.dp))
+                            Text(
+                                text = entry.preview,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = ReProbeColors.TextPrimary,
+                            )
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                TextButton(
+                                    onClick = { onTogglePinned(entry.messageId) },
+                                    enabled = !state.isStreaming && !entry.excluded,
+                                    contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp),
+                                ) {
+                                    Text(
+                                        text = if (entry.pinned) "UNPIN" else "PIN",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = ReProbeColors.TextSecondary,
+                                    )
+                                }
+                                if (entry.excluded) {
+                                    TextButton(
+                                        onClick = { onRestoreToContext(entry.messageId) },
+                                        enabled = !state.isStreaming,
+                                        contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp),
+                                    ) {
+                                        Text(
+                                            text = "RESTORE",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = ReProbeColors.Crimson,
+                                        )
+                                    }
+                                } else {
+                                    TextButton(
+                                        onClick = { onRemoveFromContext(entry.messageId) },
+                                        enabled = !state.isStreaming,
+                                        contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp),
+                                    ) {
+                                        Text(
+                                            text = "REMOVE",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = ReProbeColors.Danger,
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = onDismiss) {
+                Text("CLOSE", style = MaterialTheme.typography.labelMedium)
+            }
+        },
+    )
+}
+
+@Composable
+private fun SystemPromptDialog(
+    state: InferenceUiState,
+    onSelectPreset: (String) -> Unit,
+    onCustomChange: (String) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = {
+            Text(text = "SYSTEM PROMPT", style = MaterialTheme.typography.titleMedium)
+        },
+        text = {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(max = 420.dp)
+                    .verticalScroll(rememberScrollState()),
+            ) {
+                Text(
+                    text = "PRESET",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = ReProbeColors.Crimson,
+                )
+                Spacer(Modifier.height(6.dp))
+                SYSTEM_PROMPT_PRESETS.forEach { preset ->
+                    val selected = state.systemPromptPresetId == preset.id
+                    Surface(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(vertical = 3.dp)
+                            .clickable { onSelectPreset(preset.id) },
+                        shape = RoundedCornerShape(6.dp),
+                        color = if (selected) ReProbeColors.Crimson else ReProbeColors.Charcoal,
+                        border = BorderStroke(1.dp, if (selected) ReProbeColors.Crimson else ReProbeColors.Border),
+                    ) {
+                        Text(
+                            text = preset.label,
+                            style = MaterialTheme.typography.labelMedium,
+                            color = if (selected) Color.White else ReProbeColors.TextPrimary,
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                        )
+                    }
+                }
+                Spacer(Modifier.height(10.dp))
+                Text(
+                    text = "CUSTOM INSTRUCTION (OPTIONAL)",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = ReProbeColors.Crimson,
+                )
+                Spacer(Modifier.height(4.dp))
+                Text(
+                    text = "When non-empty, the custom instruction overrides the selected preset for this session.",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = ReProbeColors.TextSecondary,
+                )
+                Spacer(Modifier.height(6.dp))
+                OutlinedTextField(
+                    value = state.customSystemPrompt,
+                    onValueChange = onCustomChange,
+                    modifier = Modifier.fillMaxWidth(),
+                    placeholder = {
+                        Text(
+                            text = "Optional custom system instruction…",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = ReProbeColors.TextSecondary,
+                        )
+                    },
+                    textStyle = MaterialTheme.typography.bodySmall,
+                    minLines = 2,
+                    maxLines = 5,
+                )
+                Spacer(Modifier.height(8.dp))
+                Text(
+                    text = "Effective: ${state.effectiveSystemPrompt}",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = ReProbeColors.TextSecondary,
+                )
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = onDismiss) {
+                Text("CLOSE", style = MaterialTheme.typography.labelMedium)
+            }
+        },
+    )
+}
+
+private sealed interface AttachmentReadResult {
+    data class Success(val name: String, val bytes: ByteArray) : AttachmentReadResult
+    data class Failure(val message: String) : AttachmentReadResult
+}
+
+private fun readAttachment(context: Context, uri: Uri): AttachmentReadResult {
+    val name = runCatching {
+        context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { cursor ->
+            if (cursor.moveToFirst()) cursor.getString(0) else null
+        }
+    }.getOrNull()?.takeIf { it.isNotBlank() }
+        ?: uri.lastPathSegment?.substringAfterLast('/')?.takeIf { it.isNotBlank() }
+        ?: "attachment.txt"
+    val bytes = runCatching {
+        context.contentResolver.openInputStream(uri)?.use { input ->
+            val output = ByteArrayOutputStream()
+            val buffer = ByteArray(8192)
+            while (true) {
+                val read = input.read(buffer)
+                if (read < 0) break
+                output.write(buffer, 0, read)
+                if (output.size() > MAX_ATTACHMENT_BYTES) {
+                    return@use ByteArray(MAX_ATTACHMENT_BYTES + 1)
+                }
+            }
+            output.toByteArray()
+        }
+    }.getOrNull()
+    if (bytes == null) {
+        return AttachmentReadResult.Failure("Unable to read attachment.")
+    }
+    return AttachmentReadResult.Success(name, bytes)
 }
 
 private fun LazyListState.isAtBottom(): Boolean {
