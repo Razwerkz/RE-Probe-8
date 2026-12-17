@@ -129,6 +129,47 @@ class InferencePresentationTest {
     }
 
     @Test
+    fun `assistant provider metadata labels fallback and primary providers`() {
+        assertEquals(
+            "Fallback: Local server (llama.cpp)",
+            assistantProviderMetadata(
+                ChatUiMessage(
+                    id = 1,
+                    role = ChatRole.ASSISTANT,
+                    content = "answer",
+                    providerLabel = "Local server (llama.cpp)",
+                    actualModelId = "Qwen3.5-4B-IQ4_NL",
+                    fallbackUsed = true,
+                ),
+            ),
+        )
+        assertEquals(
+            "Gemini Nano (AICore) · gemini-nano",
+            assistantProviderMetadata(
+                ChatUiMessage(
+                    id = 2,
+                    role = ChatRole.ASSISTANT,
+                    content = "answer",
+                    providerLabel = "Gemini Nano (AICore)",
+                    actualModelId = "gemini-nano",
+                ),
+            ),
+        )
+        assertNull(assistantProviderMetadata(ChatUiMessage(id = 3, role = ChatRole.ASSISTANT, content = "answer")))
+        assertNull(
+            assistantProviderMetadata(
+                ChatUiMessage(
+                    id = 4,
+                    role = ChatRole.USER,
+                    content = "question",
+                    providerLabel = "Provider",
+                    actualModelId = "model",
+                ),
+            ),
+        )
+    }
+
+    @Test
     fun `offline endpoint text shows configured base url for local server only`() {
         assertEquals(
             "Endpoint: http://127.0.0.1:8080/v1",

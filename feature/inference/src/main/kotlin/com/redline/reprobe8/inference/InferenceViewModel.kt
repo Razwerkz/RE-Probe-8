@@ -21,6 +21,7 @@ import com.redline.reprobe8.llm.isBelowRecommendedTokenFloor
 import java.util.UUID
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -87,8 +88,8 @@ data class InferenceUiState(
     val showTokenFloorWarning: Boolean
         get() = isBelowRecommendedTokenFloor(maxTokens)
 
-    val estimatedContextTokens: Int
-        get() = ContextTrimmer.estimateTokens(
+    val estimatedContextTokens: Int by lazy {
+        ContextTrimmer.estimateTokens(
             prepareRequestHistory(
                 uiMessages = messages,
                 systemPrompt = effectiveSystemPrompt,
@@ -96,6 +97,7 @@ data class InferenceUiState(
                 excludedMessageIds = excludedMessageIds,
             ).messages,
         )
+    }
 
     val contextUsageLabel: String
         get() = "$estimatedContextTokens / ${selectedModel.contextLabel}"
@@ -153,6 +155,9 @@ class InferenceViewModel(
     private var currentSessionId: String? = null
     private var historyRevision: Long = 0L
     private val historyMutex = Mutex()
+    private var historyLoaded = false
+    private var clearedBeforeHistoryLoad = false
+    private var modelRefreshGeneration: Long = 0L
 
     init {
         refreshModels()
@@ -162,19 +167,32 @@ class InferenceViewModel(
 
     private fun loadHistory() {
         val store = historyStore ?: return
-        viewModelScope.launch {
-            val result = withContext(ioDispatcher) { store.load() }
-            storedSessions = result.sessions.sortedByDescending { it.updatedAt }
-            val notice = when (result.issue) {
-                HistoryLoadIssue.CORRUPTED -> "Saved conversation history was unreadable and was reset."
-                HistoryLoadIssue.VERSION_MISMATCH -> "Saved conversation history used an unsupported version and was ignored."
-                null -> null
-            }
-            _uiState.update { state ->
-                state.copy(
-                    sessionHistory = storedSessions.map { it.summary() },
-                    historyNotice = notice,
-                )
+        viewModelScope.launch(start = CoroutineStart.UNDISPATCHED) {
+            historyMutex.withLock {
+                val result = withContext(ioDispatcher) { store.load() }
+                val skipLoadedSessions = clearedBeforeHistoryLoad
+                if (!skipLoadedSessions) {
+                    val loaded = result.sessions.sortedByDescending { it.updatedAt }
+                    val existingIds = storedSessions.map { it.id }.toSet()
+                    storedSessions = (storedSessions + loaded.filterNot { it.id in existingIds })
+                        .sortedByDescending { it.updatedAt }
+                }
+                historyLoaded = true
+                val notice = if (skipLoadedSessions) {
+                    null
+                } else {
+                    when (result.issue) {
+                        HistoryLoadIssue.CORRUPTED -> "Saved conversation history was unreadable and was reset."
+                        HistoryLoadIssue.VERSION_MISMATCH -> "Saved conversation history used an unsupported version and was ignored."
+                        null -> null
+                    }
+                }
+                _uiState.update { state ->
+                    state.copy(
+                        sessionHistory = storedSessions.map { it.summary() },
+                        historyNotice = notice ?: state.historyNotice,
+                    )
+                }
             }
         }
     }
@@ -201,7 +219,7 @@ class InferenceViewModel(
                     currentSessionTitle = "New session",
                 )
             }
-            saveSessionsToDisk(storedSessions)
+            launchHistorySave()
             return
         }
         val now = clock()
@@ -234,16 +252,38 @@ class InferenceViewModel(
                 currentSessionTitle = stored.title,
             )
         }
+        launchHistorySave()
+    }
+
+    private fun launchHistorySave() {
         val store = historyStore ?: return
-        val snapshot = storedSessions
         val revision = historyRevision
         viewModelScope.launch {
             historyMutex.withLock {
-                val saved = withContext(ioDispatcher) { store.save(snapshot) }
-                if (revision == historyRevision) {
-                    storedSessions = saved
+                val snapshot = storedSessions
+                val outcome = withContext(ioDispatcher) {
+                    try {
+                        Result.success(store.save(snapshot))
+                    } catch (cancelled: CancellationException) {
+                        throw cancelled
+                    } catch (error: Throwable) {
+                        Result.failure(error)
+                    }
+                }
+                outcome.onSuccess { saved ->
+                    if (revision == historyRevision) {
+                        storedSessions = saved
+                        _uiState.update { current ->
+                            current.copy(
+                                sessionHistory = saved.map { it.summary() },
+                                historyNotice = current.historyNotice
+                                    ?.takeUnless { it == HISTORY_SAVE_FAILED_NOTICE },
+                            )
+                        }
+                    }
+                }.onFailure {
                     _uiState.update { current ->
-                        current.copy(sessionHistory = saved.map { it.summary() })
+                        current.copy(historyNotice = HISTORY_SAVE_FAILED_NOTICE)
                     }
                 }
             }
@@ -303,7 +343,7 @@ class InferenceViewModel(
                 currentSessionTitle = if (currentSessionId == sessionId) trimmed else state.currentSessionTitle,
             )
         }
-        saveSessionsToDisk(storedSessions)
+        launchHistorySave()
     }
 
     fun deleteSession(sessionId: String) {
@@ -313,45 +353,57 @@ class InferenceViewModel(
         if (deletingCurrent) currentSessionId = null
         historyRevision += 1
         _uiState.update { state ->
-            state.copy(
+            val updated = state.copy(
                 sessionHistory = storedSessions.map { it.summary() },
                 currentSessionId = if (state.currentSessionId == sessionId) null else state.currentSessionId,
                 currentSessionTitle = if (deletingCurrent) "New session" else state.currentSessionTitle,
             )
+            if (deletingCurrent) updated.withClearedConversation() else updated
         }
-        saveSessionsToDisk(storedSessions)
+        if (deletingCurrent) cancelActiveStream()
+        launchHistorySave()
     }
 
     fun clearAllSessions() {
+        if (!historyLoaded) clearedBeforeHistoryLoad = true
         storedSessions = emptyList()
         currentSessionId = null
         historyRevision += 1
+        cancelActiveStream()
         _uiState.update { state ->
-            state.copy(
+            state.withClearedConversation().copy(
                 sessionHistory = emptyList(),
-                currentSessionId = null,
-                currentSessionTitle = "New session",
                 historyNotice = null,
             )
         }
-        saveSessionsToDisk(emptyList())
+        launchHistorySave()
     }
 
-    private fun saveSessionsToDisk(sessions: List<StoredInferenceSession>) {
-        val store = historyStore ?: return
-        val snapshot = sessions
-        val revision = historyRevision
-        viewModelScope.launch {
-            historyMutex.withLock {
-                val saved = withContext(ioDispatcher) { store.save(snapshot) }
-                if (revision == historyRevision) {
-                    storedSessions = saved
-                    _uiState.update { current ->
-                        current.copy(sessionHistory = saved.map { it.summary() })
-                    }
-                }
-            }
-        }
+    private fun cancelActiveStream() {
+        activeAssistantId = null
+        streamJob?.cancel()
+        streamJob = null
+    }
+
+    private fun InferenceUiState.withClearedConversation(): InferenceUiState = copy(
+        input = "",
+        pendingAttachment = null,
+        attachmentError = null,
+        messages = emptyList(),
+        isStreaming = false,
+        loadingModelId = null,
+        reasoningExpandedById = emptyMap(),
+        pinnedMessageIds = emptySet(),
+        excludedMessageIds = emptySet(),
+        currentSourceLabel = null,
+        pendingSourceLabel = null,
+        currentSessionId = null,
+        currentSessionTitle = "New session",
+    )
+
+    private fun resetConversationState() {
+        cancelActiveStream()
+        _uiState.update { it.withClearedConversation() }
     }
 
     private fun observeProviderInfo() {
@@ -400,20 +452,38 @@ class InferenceViewModel(
                 selectedModelId = selection,
             )
         }
+        if (providerChanged) {
+            if (info.isGeminiNano) {
+                modelRefreshGeneration += 1
+                _uiState.update { it.copy(isRefreshingModels = false) }
+            } else {
+                refreshModels()
+            }
+        }
     }
 
     fun refreshModels() {
-        if (_uiState.value.isRefreshingModels) return
+        val provider = _uiState.value.providerInfo
+        val generation = ++modelRefreshGeneration
         _uiState.update { it.copy(isRefreshingModels = true) }
         viewModelScope.launch {
             val fetched = runCatching { client.fetchModels() }.getOrNull()
-            val fallback = defaultModelsFor(_uiState.value.providerInfo)
+            if (generation != modelRefreshGeneration) return@launch
+            val state = _uiState.value
+            if (state.providerInfo.id != provider.id ||
+                state.providerInfo.isGeminiNano != provider.isGeminiNano ||
+                state.providerInfo.contextLimitTokens != provider.contextLimitTokens
+            ) {
+                _uiState.update { it.copy(isRefreshingModels = false) }
+                return@launch
+            }
+            val fallback = defaultModelsFor(state.providerInfo)
             val resolved = fetched?.takeIf { it.isNotEmpty() } ?: fallback
-            _uiState.update { state ->
-                val selection = state.selectedModelId
+            _uiState.update { current ->
+                val selection = current.selectedModelId
                     .takeIf { id -> resolved.any { it.id == id } }
                     ?: resolved.first().id
-                state.copy(
+                current.copy(
                     models = resolved,
                     selectedModelId = selection,
                     isRefreshingModels = false,
@@ -500,28 +570,13 @@ class InferenceViewModel(
 
     /** Starts a fresh conversation, cancelling generation and clearing context. */
     fun newSession() {
-        persistCurrentSession()
-        activeAssistantId = null
-        streamJob?.cancel()
-        streamJob = null
-        currentSessionId = null
-        _uiState.update { state ->
-            state.copy(
-                input = "",
-                pendingAttachment = null,
-                attachmentError = null,
-                messages = emptyList(),
-                isStreaming = false,
-                loadingModelId = null,
-                reasoningExpandedById = emptyMap(),
-                pinnedMessageIds = emptySet(),
-                excludedMessageIds = emptySet(),
-                currentSourceLabel = null,
-                pendingSourceLabel = null,
-                currentSessionId = null,
-                currentSessionTitle = "New session",
-            )
+        if (_uiState.value.isStreaming) {
+            stopGeneration()
+        } else {
+            persistCurrentSession()
         }
+        currentSessionId = null
+        resetConversationState()
     }
 
     /** Dismisses the session source chip and follow-up suggestions. */
@@ -908,6 +963,8 @@ class InferenceViewModel(
     }
 
     companion object {
+        private const val HISTORY_SAVE_FAILED_NOTICE = "Unable to save conversation history."
+
         fun factory(
             client: LlmClientApi,
             historyStore: InferenceHistoryStore? = null,

@@ -34,17 +34,15 @@ fun parseChatMarkdown(markdown: String): List<MarkdownBlock> {
 
     while (index < lines.size) {
         val line = lines[index]
-        val fence = fenceMarker(line)
+        val fence = parseOpeningFence(line)
         if (fence != null) {
             flushParagraph()
-            val language = line.trim().removePrefix(fence).trim().takeIf { it.isNotEmpty() }
+            val language = fence.info.takeIf { it.isNotEmpty() }
             val codeLines = mutableListOf<String>()
             index++
             while (index < lines.size) {
                 val candidate = lines[index]
-                if (fenceMarker(candidate)?.startsWith(fence.first().toString()) == true &&
-                    candidate.trim().startsWith(fence)
-                ) {
+                if (isClosingFence(candidate, fence)) {
                     index++
                     break
                 }
@@ -120,13 +118,31 @@ fun parseMarkdownInline(text: String): List<MarkdownInline> {
     return segments
 }
 
-private fun fenceMarker(line: String): String? {
+private data class Fence(
+    val char: Char,
+    val length: Int,
+    val info: String,
+)
+
+private fun parseOpeningFence(line: String): Fence? {
     val trimmed = line.trimStart()
-    return when {
-        trimmed.startsWith("```") -> "```"
-        trimmed.startsWith("~~~") -> "~~~"
-        else -> null
+    val char = when {
+        trimmed.startsWith("```") -> '`'
+        trimmed.startsWith("~~~") -> '~'
+        else -> return null
     }
+    val length = trimmed.takeWhile { it == char }.length
+    if (length < 3) return null
+    val info = trimmed.drop(length).trim()
+    if (char == '`' && info.contains('`')) return null
+    return Fence(char = char, length = length, info = info)
+}
+
+private fun isClosingFence(line: String, opening: Fence): Boolean {
+    val trimmed = line.trimStart()
+    val length = trimmed.takeWhile { it == opening.char }.length
+    if (length < opening.length) return false
+    return trimmed.drop(length).isBlank()
 }
 
 private fun parseHeading(line: String): MarkdownBlock.Heading? {

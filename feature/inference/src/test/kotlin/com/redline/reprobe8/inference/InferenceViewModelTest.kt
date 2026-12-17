@@ -12,7 +12,11 @@ import com.redline.reprobe8.llm.LlmModel
 import com.redline.reprobe8.llm.LlmProviderInfo
 import com.redline.reprobe8.llm.ModelLoadStatus
 import com.redline.reprobe8.llm.ServerStatus
+import java.io.File
 import java.io.IOException
+import kotlin.coroutines.CoroutineContext
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.awaitCancellation
@@ -1442,12 +1446,404 @@ class InferenceViewModelTest {
         }
     }
 
+    @Test
+    fun `context token estimate is computed once per state across derived getters`() {
+        class CountingList<T>(private val delegate: List<T>) : AbstractList<T>() {
+            var iteratorCalls = 0
+            override val size: Int get() = delegate.size
+            override fun get(index: Int): T = delegate[index]
+            override fun iterator(): Iterator<T> {
+                iteratorCalls += 1
+                return delegate.iterator()
+            }
+        }
+        val messages = CountingList(
+            listOf(
+                ChatUiMessage(id = 1, role = ChatRole.USER, content = "hello"),
+                ChatUiMessage(id = 2, role = ChatRole.ASSISTANT, content = "world"),
+            ),
+        )
+        val state = InferenceUiState(messages = messages)
+        assertEquals(1, state.estimatedContextTokens.let { messages.iteratorCalls })
+        assertEquals(1, state.contextUsageLabel.let { messages.iteratorCalls })
+        assertEquals(1, state.contextUsageFraction.let { messages.iteratorCalls })
+        assertEquals(1, state.contextBudgetStatus.let { messages.iteratorCalls })
+    }
+
+    @Test
+    fun `history load is serialized with save and preserves sessions created while loading`() =
+        runTest(testDispatcher) {
+            val file = File.createTempFile("reprobe8-vm-history-race", ".json").also { it.delete() }
+            try {
+                val store = InferenceHistoryStore(file)
+                store.save(
+                    listOf(
+                        StoredInferenceSession(
+                            id = "old-session",
+                            title = "Old session",
+                            createdAt = 1L,
+                            updatedAt = 2L,
+                            messages = listOf(
+                                StoredChatMessage(id = 1L, role = "USER", content = "Old question"),
+                                StoredChatMessage(id = 2L, role = "ASSISTANT", content = "Old answer"),
+                            ),
+                        ),
+                    ),
+                )
+                val io = PausableDispatcher()
+                val client = FakeLlmClient().apply {
+                    streamFactory = {
+                        flowOf(
+                            ChatStreamEvent.ContentDelta("new answer"),
+                            ChatStreamEvent.Completed(
+                                finishReason = "stop",
+                                contentChars = 10,
+                                reasoningChars = 0,
+                                truncated = false,
+                            ),
+                        )
+                    }
+                }
+                val viewModel = InferenceViewModel(
+                    client = client,
+                    historyStore = store,
+                    clock = { 5_000L },
+                    ioDispatcher = io,
+                )
+                runCurrent()
+
+                viewModel.sendMessage("New question")
+                advanceUntilIdle()
+                val newSessionId = viewModel.uiState.value.currentSessionId
+                assertTrue(newSessionId != null)
+
+                repeat(4) {
+                    io.runAll()
+                    runCurrent()
+                }
+                advanceUntilIdle()
+
+                val state = viewModel.uiState.value
+                assertEquals(
+                    setOf("old-session", newSessionId),
+                    state.sessionHistory.map { it.id }.toSet(),
+                )
+                assertEquals(
+                    setOf("old-session", newSessionId),
+                    store.load().sessions.map { it.id }.toSet(),
+                )
+                assertEquals("Old answer", store.load().sessions.first { it.id == "old-session" }.messages.last().content)
+            } finally {
+                file.delete()
+            }
+        }
+
+    @Test
+    fun `clear all while history load is pending is not undone when load completes`() =
+        runTest(testDispatcher) {
+            val file = File.createTempFile("reprobe8-vm-clear-race", ".json").also { it.delete() }
+            try {
+                val store = InferenceHistoryStore(file)
+                store.save(
+                    listOf(
+                        StoredInferenceSession(
+                            id = "old-session",
+                            title = "Old session",
+                            createdAt = 1L,
+                            updatedAt = 2L,
+                            messages = listOf(StoredChatMessage(id = 1L, role = "USER", content = "Old")),
+                        ),
+                    ),
+                )
+                val io = PausableDispatcher()
+                val viewModel = InferenceViewModel(
+                    client = FakeLlmClient(),
+                    historyStore = store,
+                    ioDispatcher = io,
+                )
+                runCurrent()
+
+                viewModel.clearAllSessions()
+                repeat(4) {
+                    io.runAll()
+                    runCurrent()
+                }
+                advanceUntilIdle()
+
+                val state = viewModel.uiState.value
+                assertTrue(state.sessionHistory.isEmpty())
+                assertTrue(store.load().sessions.isEmpty())
+            } finally {
+                file.delete()
+            }
+        }
+
+    @Test
+    fun `new session during streaming marks the persisted partial response stopped`() =
+        runTest(testDispatcher) {
+            val file = File.createTempFile("reprobe8-vm-stop-new", ".json").also { it.delete() }
+            try {
+                val store = InferenceHistoryStore(file)
+                var now = 1_000L
+                val client = FakeLlmClient().apply {
+                    streamFactory = {
+                        flow {
+                            emit(ChatStreamEvent.ContentDelta("partial"))
+                            awaitCancellation()
+                        }
+                    }
+                }
+                val viewModel = InferenceViewModel(
+                    client = client,
+                    historyStore = store,
+                    clock = { now },
+                    ioDispatcher = testDispatcher,
+                )
+                advanceUntilIdle()
+                viewModel.sendMessage("Hello")
+                runCurrent()
+                assertEquals("partial", viewModel.uiState.value.messages.last().content)
+
+                now = 2_000L
+                viewModel.newSession()
+                advanceUntilIdle()
+
+                val stored = store.load().sessions.single()
+                val assistant = stored.messages.last()
+                assertEquals(ChatRole.ASSISTANT.name, assistant.role)
+                assertEquals("partial", assistant.content)
+                assertTrue(assistant.stopped)
+                assertEquals(1_000L, assistant.statsElapsedMs)
+                assertTrue(viewModel.uiState.value.messages.isEmpty())
+            } finally {
+                file.delete()
+            }
+        }
+
+    @Test
+    fun `deleting current session clears transcript so it is not resurrected by next send`() =
+        runTest(testDispatcher) {
+            val file = File.createTempFile("reprobe8-vm-delete-current", ".json").also { it.delete() }
+            try {
+                val store = InferenceHistoryStore(file)
+                val client = FakeLlmClient().apply {
+                    streamFactory = {
+                        flowOf(
+                            ChatStreamEvent.ContentDelta("answer"),
+                            ChatStreamEvent.Completed(
+                                finishReason = "stop",
+                                contentChars = 6,
+                                reasoningChars = 0,
+                                truncated = false,
+                            ),
+                        )
+                    }
+                }
+                val viewModel = InferenceViewModel(
+                    client = client,
+                    historyStore = store,
+                    ioDispatcher = testDispatcher,
+                )
+                advanceUntilIdle()
+                viewModel.sendMessage("First")
+                advanceUntilIdle()
+                val deletedId = viewModel.uiState.value.currentSessionId!!
+                assertTrue(viewModel.uiState.value.messages.isNotEmpty())
+
+                viewModel.deleteSession(deletedId)
+                advanceUntilIdle()
+
+                val cleared = viewModel.uiState.value
+                assertTrue(cleared.messages.isEmpty())
+                assertNull(cleared.currentSessionId)
+                assertEquals("New session", cleared.currentSessionTitle)
+                assertTrue(cleared.sessionHistory.isEmpty())
+                assertTrue(store.load().sessions.isEmpty())
+
+                viewModel.sendMessage("Second")
+                advanceUntilIdle()
+                val saved = store.load().sessions.single()
+                assertTrue(saved.id != deletedId)
+                assertEquals("Second", saved.messages.first().content)
+                assertEquals(2, saved.messages.size)
+            } finally {
+                file.delete()
+            }
+        }
+
+    @Test
+    fun `clearing all sessions resets active transcript instead of leaving an unsaved draft`() =
+        runTest(testDispatcher) {
+            val file = File.createTempFile("reprobe8-vm-clear-all", ".json").also { it.delete() }
+            try {
+                val store = InferenceHistoryStore(file)
+                val client = FakeLlmClient().apply {
+                    streamFactory = {
+                        flowOf(
+                            ChatStreamEvent.ContentDelta("answer"),
+                            ChatStreamEvent.Completed(
+                                finishReason = "stop",
+                                contentChars = 6,
+                                reasoningChars = 0,
+                                truncated = false,
+                            ),
+                        )
+                    }
+                }
+                val viewModel = InferenceViewModel(
+                    client = client,
+                    historyStore = store,
+                    ioDispatcher = testDispatcher,
+                )
+                advanceUntilIdle()
+                viewModel.sendMessage("First")
+                advanceUntilIdle()
+
+                viewModel.clearAllSessions()
+                advanceUntilIdle()
+
+                val state = viewModel.uiState.value
+                assertTrue(state.messages.isEmpty())
+                assertNull(state.currentSessionId)
+                assertEquals("New session", state.currentSessionTitle)
+                assertTrue(state.sessionHistory.isEmpty())
+                assertTrue(store.load().sessions.isEmpty())
+            } finally {
+                file.delete()
+            }
+        }
+
+    @Test
+    fun `refresh models discards a stale provider result after switching to nano`() =
+        runTest(testDispatcher) {
+            val providerFlow = MutableStateFlow<LlmProviderInfo>(LOCAL_LLM_PROVIDER_INFO)
+            val gate = CompletableDeferred<Unit>()
+            val client = FakeLlmClient().apply {
+                this.providerFlow = providerFlow
+                fetchGate = gate
+                modelsResult = listOf(LlmModel("stale-local-model"))
+            }
+            val viewModel = InferenceViewModel(client)
+            runCurrent()
+            assertTrue(viewModel.uiState.value.isRefreshingModels)
+
+            val nano = LlmProviderInfo(
+                id = "gemini-nano",
+                label = "Gemini Nano (AICore)",
+                activeModelId = GEMINI_NANO_MODEL_ID,
+                contextLimitTokens = 4096,
+                toolCallingSupported = true,
+            )
+            providerFlow.value = nano
+            runCurrent()
+            assertFalse(viewModel.uiState.value.isRefreshingModels)
+            assertEquals(listOf(GEMINI_NANO_MODEL_ID), viewModel.uiState.value.models.map { it.id })
+
+            gate.complete(Unit)
+            advanceUntilIdle()
+
+            val state = viewModel.uiState.value
+            assertEquals(nano, state.providerInfo)
+            assertEquals(listOf(GEMINI_NANO_MODEL_ID), state.models.map { it.id })
+            assertFalse(state.isRefreshingModels)
+        }
+
+    @Test
+    fun `switching to local server automatically refreshes local models`() =
+        runTest(testDispatcher) {
+            val nano = LlmProviderInfo(
+                id = "gemini-nano",
+                label = "Gemini Nano (AICore)",
+                activeModelId = GEMINI_NANO_MODEL_ID,
+                contextLimitTokens = 4096,
+                toolCallingSupported = true,
+            )
+            val providerFlow = MutableStateFlow<LlmProviderInfo>(nano)
+            val client = FakeLlmClient().apply {
+                providerInfo = nano
+                this.providerFlow = providerFlow
+                modelsResult = listOf(
+                    LlmModel(GEMINI_NANO_MODEL_ID, contextLimit = 4096, displayName = nano.label),
+                )
+            }
+            val viewModel = InferenceViewModel(client)
+            advanceUntilIdle()
+            assertEquals(1, client.fetchModelsCalls)
+
+            val localModels = listOf(LlmModel("fresh-local-model", status = ModelLoadStatus.LOADED))
+            client.modelsResult = localModels
+            providerFlow.value = LOCAL_LLM_PROVIDER_INFO
+            advanceUntilIdle()
+
+            assertEquals(2, client.fetchModelsCalls)
+            val state = viewModel.uiState.value
+            assertEquals(listOf("fresh-local-model"), state.models.map { it.id })
+            assertEquals("fresh-local-model", state.selectedModelId)
+        }
+
+    @Test
+    fun `history save failure surfaces a notice in ui state`() = runTest(testDispatcher) {
+        val historyDir = File.createTempFile("reprobe8-vm-history-dir", "").also {
+            it.delete()
+            it.mkdirs()
+        }
+        try {
+            val store = InferenceHistoryStore(historyDir)
+            val client = FakeLlmClient().apply {
+                streamFactory = {
+                    flowOf(
+                        ChatStreamEvent.ContentDelta("ok"),
+                        ChatStreamEvent.Completed(
+                            finishReason = "stop",
+                            contentChars = 2,
+                            reasoningChars = 0,
+                            truncated = false,
+                        ),
+                    )
+                }
+            }
+            val viewModel = InferenceViewModel(
+                client = client,
+                historyStore = store,
+                ioDispatcher = testDispatcher,
+            )
+            advanceUntilIdle()
+            viewModel.dismissHistoryNotice()
+            assertNull(viewModel.uiState.value.historyNotice)
+
+            viewModel.sendMessage("Hello")
+            advanceUntilIdle()
+
+            val notice = viewModel.uiState.value.historyNotice
+            assertTrue(notice != null)
+            assertTrue(notice!!.contains("save", ignoreCase = true))
+        } finally {
+            historyDir.deleteRecursively()
+        }
+    }
+
+    private class PausableDispatcher : CoroutineDispatcher() {
+        private val tasks = ArrayDeque<Runnable>()
+
+        override fun dispatch(context: CoroutineContext, block: Runnable) {
+            tasks.addLast(block)
+        }
+
+        fun runAll() {
+            while (true) {
+                val task = tasks.removeFirstOrNull() ?: break
+                task.run()
+            }
+        }
+    }
+
     private class FakeLlmClient : LlmClientApi {
         override var providerInfo: LlmProviderInfo = LOCAL_LLM_PROVIDER_INFO
         var providerFlow: Flow<LlmProviderInfo>? = null
         var modelsResult: List<LlmModel> = FALLBACK_MODELS
         var fetchModelsCalls: Int = 0
         var fetchError: Exception? = null
+        var fetchGate: CompletableDeferred<Unit>? = null
         val requests = mutableListOf<ChatRequest>()
         var streamFactory: (ChatRequest) -> Flow<ChatStreamEvent> = { flowOf() }
 
@@ -1456,6 +1852,7 @@ class InferenceViewModelTest {
         override suspend fun checkHealth(): ServerStatus = ServerStatus.ONLINE
         override suspend fun fetchModels(): List<LlmModel> {
             fetchModelsCalls += 1
+            fetchGate?.await()
             fetchError?.let { throw it }
             return modelsResult
         }

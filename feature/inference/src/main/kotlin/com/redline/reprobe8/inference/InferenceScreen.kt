@@ -1080,19 +1080,20 @@ private fun MessageBubble(
                         )
                     }
 
-                    if (message.fallbackUsed) {
+                    val providerMetadata = assistantProviderMetadata(message)
+                    if (providerMetadata != null) {
                         if (loadingModelId != null) Spacer(Modifier.height(4.dp))
                         Text(
-                            text = "Fallback: ${message.providerLabel ?: message.actualModelId ?: "local"}",
+                            text = providerMetadata,
                             style = MaterialTheme.typography.labelSmall,
-                            color = ReProbeColors.Warning,
+                            color = if (message.fallbackUsed) ReProbeColors.Warning else ReProbeColors.TextSecondary,
                         )
                     }
 
                     if (message.reasoning.isNotEmpty()) {
                         Spacer(
                             Modifier.height(
-                                if (loadingModelId != null || message.fallbackUsed) 8.dp else 0.dp,
+                                if (loadingModelId != null || providerMetadata != null) 8.dp else 0.dp,
                             ),
                         )
                         ThinkingBlock(
@@ -1920,7 +1921,7 @@ private fun HistoryDialog(
                     ) {
                         Column(modifier = Modifier.padding(8.dp)) {
                             Text(
-                                text = "Clear all saved sessions? This cannot be undone.",
+                                text = "Clear all saved sessions and reset the current transcript? This cannot be undone.",
                                 style = MaterialTheme.typography.labelSmall,
                                 color = ReProbeColors.TextPrimary,
                             )
@@ -2075,38 +2076,66 @@ private fun HistoryDialog(
     )
 }
 
-private sealed interface AttachmentReadResult {
+internal sealed interface AttachmentReadResult {
     data class Success(val name: String, val bytes: ByteArray) : AttachmentReadResult
     data class Failure(val message: String) : AttachmentReadResult
 }
 
-private fun readAttachment(context: Context, uri: Uri): AttachmentReadResult {
-    val name = runCatching {
-        context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { cursor ->
-            if (cursor.moveToFirst()) cursor.getString(0) else null
+internal fun readAttachment(context: Context, uri: Uri): AttachmentReadResult {
+    var queriedName: String? = null
+    var declaredSize: Long? = null
+    runCatching {
+        context.contentResolver.query(
+            uri,
+            arrayOf(OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE),
+            null,
+            null,
+            null,
+        )?.use { cursor ->
+            if (cursor.moveToFirst()) {
+                val nameIndex = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                if (nameIndex >= 0 && !cursor.isNull(nameIndex)) {
+                    queriedName = cursor.getString(nameIndex)
+                }
+                val sizeIndex = cursor.getColumnIndex(OpenableColumns.SIZE)
+                if (sizeIndex >= 0 && !cursor.isNull(sizeIndex)) {
+                    declaredSize = cursor.getLong(sizeIndex).takeIf { it >= 0L }
+                }
+            }
         }
-    }.getOrNull()?.takeIf { it.isNotBlank() }
+    }
+    val name = queriedName?.takeIf { it.isNotBlank() }
         ?: uri.lastPathSegment?.substringAfterLast('/')?.takeIf { it.isNotBlank() }
         ?: "attachment.txt"
+    declaredSize?.takeIf { it > MAX_ATTACHMENT_BYTES }?.let { size ->
+        return AttachmentReadResult.Failure(attachmentTooLargeMessage(size, MAX_ATTACHMENT_BYTES))
+    }
+    var exceededLimit = false
     val bytes = runCatching {
         context.contentResolver.openInputStream(uri)?.use { input ->
             val output = ByteArrayOutputStream()
             val buffer = ByteArray(8192)
+            var total = 0L
             while (true) {
                 val read = input.read(buffer)
                 if (read < 0) break
-                output.write(buffer, 0, read)
-                if (output.size() > MAX_ATTACHMENT_BYTES) {
-                    return@use ByteArray(MAX_ATTACHMENT_BYTES + 1)
+                total += read
+                if (total > MAX_ATTACHMENT_BYTES) {
+                    exceededLimit = true
+                    break
                 }
+                output.write(buffer, 0, read)
             }
-            output.toByteArray()
+            if (exceededLimit) null else output.toByteArray()
         }
     }.getOrNull()
+    if (exceededLimit) {
+        return AttachmentReadResult.Failure(attachmentTooLargeMessage(sizeBytes = null, maxBytes = MAX_ATTACHMENT_BYTES))
+    }
     if (bytes == null) {
         return AttachmentReadResult.Failure("Unable to read attachment.")
     }
-    return AttachmentReadResult.Success(name, bytes)
+    return AttachmentReadResult.Success(sanitizeAttachmentName(name), bytes)
 }
 
 private fun LazyListState.isAtBottom(): Boolean {

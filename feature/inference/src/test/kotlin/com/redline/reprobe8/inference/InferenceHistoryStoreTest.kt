@@ -125,6 +125,58 @@ class InferenceHistoryStoreTest {
     }
 
     @Test
+    fun `version mismatch is quarantined before a later save replaces the history`() {
+        val store = store()
+        val file = File(tempFolder.root, "inference_history.json")
+        val original = """{"version":99,"sessions":[{"id":"future","title":"Future","createdAt":1,"updatedAt":2}]}"""
+        file.writeText(original)
+
+        val loaded = store.load()
+
+        assertEquals(HistoryLoadIssue.VERSION_MISMATCH, loaded.issue)
+        val backup = File(tempFolder.root, "inference_history.json.bak")
+        assertTrue(backup.exists())
+        assertEquals(original, backup.readText())
+
+        store.save(
+            listOf(
+                StoredInferenceSession(
+                    id = "fresh",
+                    title = "Fresh",
+                    createdAt = 3L,
+                    updatedAt = 4L,
+                    messages = listOf(StoredChatMessage(id = 1L, role = "USER", content = "new")),
+                ),
+            ),
+        )
+
+        assertEquals(listOf("fresh"), store.load().sessions.map { it.id })
+        assertEquals(original, backup.readText())
+    }
+
+    @Test
+    fun `save reports failure instead of silently swallowing a write error`() {
+        val historyDir = File(tempFolder.root, "unwritable_history").apply { mkdirs() }
+        val store = InferenceHistoryStore(historyDir)
+
+        val outcome = runCatching {
+            store.save(
+                listOf(
+                    StoredInferenceSession(
+                        id = "s1",
+                        title = "S",
+                        createdAt = 1L,
+                        updatedAt = 2L,
+                        messages = listOf(StoredChatMessage(id = 1L, role = "USER", content = "x")),
+                    ),
+                ),
+            )
+        }
+
+        assertTrue("save should throw when history cannot be written", outcome.isFailure)
+    }
+
+    @Test
     fun `save enforces session cap keeping most recently updated sessions`() {
         val store = store(maxSessions = 3)
         val sessions = (1..5).map { index ->

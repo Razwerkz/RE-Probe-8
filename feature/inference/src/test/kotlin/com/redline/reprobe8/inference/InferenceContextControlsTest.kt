@@ -26,6 +26,18 @@ class InferenceContextControlsTest {
     }
 
     @Test
+    fun `parseTextAttachment sanitizes attachment names and caps length`() {
+        val result = parseTextAttachment("  bad\nname\tfile.txt  ", "hello".toByteArray())
+        val attachment = (result as AttachmentParseResult.Success).attachment
+        assertEquals("bad name file.txt", attachment.name)
+        assertFalse(attachment.name.any { it.isISOControl() })
+
+        val longName = parseTextAttachment("a".repeat(300), "hello".toByteArray())
+        val shortened = (longName as AttachmentParseResult.Success).attachment.name
+        assertTrue(shortened.length <= 120)
+    }
+
+    @Test
     fun `parseTextAttachment rejects oversized files with a readable message`() {
         val bytes = ByteArray(MAX_ATTACHMENT_BYTES + 1) { 'a'.code.toByte() }
 
@@ -35,6 +47,12 @@ class InferenceContextControlsTest {
         val message = (result as AttachmentParseResult.Failure).message
         assertTrue(message.contains("too large"))
         assertTrue(message.contains("64 KiB"))
+
+        val multiMegabyte = parseTextAttachment("huge.txt", ByteArray(5 * 1024 * 1024))
+        assertTrue(multiMegabyte is AttachmentParseResult.Failure)
+        val multiMessage = (multiMegabyte as AttachmentParseResult.Failure).message
+        assertTrue(multiMessage.contains("5.0 MiB"))
+        assertTrue(multiMessage.contains("64 KiB"))
     }
 
     @Test
@@ -60,6 +78,21 @@ class InferenceContextControlsTest {
         val attachmentOnly = buildUserMessageContent("   ", attachment)
         assertTrue(attachmentOnly.startsWith("Attached: probe.json"))
         assertEquals("plain prompt", buildUserMessageContent(" plain prompt ", null))
+    }
+
+    @Test
+    fun `buildUserMessageContent sanitizes names and extends fence around backticks`() {
+        val attachment = AttachedText("notes.md", "before\n```\ninside\n```\nafter")
+
+        val content = buildUserMessageContent("Inspect", attachment)
+
+        assertEquals(
+            "Inspect\n\nAttached: notes.md\n````\nbefore\n```\ninside\n```\nafter\n````",
+            content,
+        )
+
+        val unsafeName = buildUserMessageContent("Check", AttachedText("evil\nAttached: file.txt", "ok"))
+        assertEquals("Check\n\nAttached: evil Attached: file.txt\n```\nok\n```", unsafeName)
     }
 
     @Test

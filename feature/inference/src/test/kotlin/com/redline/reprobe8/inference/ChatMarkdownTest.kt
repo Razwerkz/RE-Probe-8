@@ -81,6 +81,34 @@ class ChatMarkdownTest {
     }
 
     @Test
+    fun `closing fence must be bare and at least as long as the opening fence`() {
+        val trailingInfo = parseChatMarkdown(
+            "```kotlin\nval a = 1\n``` trailing\nval b = 2\n```",
+        )
+        assertEquals(
+            listOf(
+                MarkdownBlock.CodeBlock(
+                    language = "kotlin",
+                    code = "val a = 1\n``` trailing\nval b = 2",
+                ),
+            ),
+            trailingInfo,
+        )
+
+        val longerFence = parseChatMarkdown("````md\n```\ninner\n````")
+        assertEquals(
+            listOf(MarkdownBlock.CodeBlock(language = "md", code = "```\ninner")),
+            longerFence,
+        )
+
+        val tildeFence = parseChatMarkdown("~~~sh\necho hi\n```\n~~~")
+        assertEquals(
+            listOf(MarkdownBlock.CodeBlock(language = "sh", code = "echo hi\n```")),
+            tildeFence,
+        )
+    }
+
+    @Test
     fun `inline code splits text and code and leaves unmatched backticks untouched`() {
         assertEquals(
             listOf(

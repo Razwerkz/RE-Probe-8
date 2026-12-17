@@ -154,6 +154,19 @@ fun formatGenerationStats(stats: GenerationStats): String =
 fun messageCopyText(message: ChatUiMessage): String =
     message.content.ifBlank { message.reasoning }
 
+fun assistantProviderMetadata(message: ChatUiMessage): String? {
+    if (message.role != ChatRole.ASSISTANT) return null
+    val provider = message.providerLabel?.takeIf { it.isNotBlank() }
+    val model = message.actualModelId?.takeIf { it.isNotBlank() }
+    if (message.fallbackUsed) return "Fallback: ${provider ?: model ?: "local"}"
+    if (provider == null && model == null) return null
+    return when {
+        provider != null && model != null && provider != model -> "$provider · $model"
+        provider != null -> provider
+        else -> model
+    }
+}
+
 fun conversationToMarkdown(messages: List<ChatUiMessage>): String = buildString {
     messages.forEachIndexed { index, message ->
         if (index > 0) append("\n\n")

@@ -6,8 +6,10 @@ import com.redline.reprobe8.llm.LlmModel
 import java.nio.ByteBuffer
 import java.nio.charset.CharacterCodingException
 import java.nio.charset.CodingErrorAction
+import java.util.Locale
 
 const val MAX_ATTACHMENT_BYTES = 64 * 1024
+const val MAX_ATTACHMENT_NAME_LENGTH = 120
 
 data class AttachedText(
     val name: String,
@@ -21,16 +23,53 @@ sealed interface AttachmentParseResult {
     data class Failure(val message: String) : AttachmentParseResult
 }
 
+fun sanitizeAttachmentName(name: String): String {
+    val normalized = buildString {
+        var lastWasSpace = false
+        for (ch in name) {
+            if (ch.isWhitespace() || ch.isISOControl()) {
+                if (!lastWasSpace && isNotEmpty()) {
+                    append(' ')
+                    lastWasSpace = true
+                }
+            } else {
+                append(ch)
+                lastWasSpace = false
+            }
+        }
+    }.trim()
+    val safe = normalized.ifEmpty { "attachment.txt" }
+    return if (safe.length <= MAX_ATTACHMENT_NAME_LENGTH) {
+        safe
+    } else {
+        safe.take(MAX_ATTACHMENT_NAME_LENGTH - 1) + "…"
+    }
+}
+
+fun attachmentTooLargeMessage(
+    sizeBytes: Long?,
+    maxBytes: Int = MAX_ATTACHMENT_BYTES,
+): String {
+    val limitKib = (maxBytes / 1024).coerceAtLeast(1)
+    val sizePart = sizeBytes?.let { " (${formatAttachmentSize(it)})" } ?: " (over $limitKib KiB)"
+    return "Attachment is too large$sizePart. Maximum is $limitKib KiB."
+}
+
+private fun formatAttachmentSize(bytes: Long): String = when {
+    bytes < 1024 -> "$bytes B"
+    bytes < 1024 * 1024 -> "${(bytes + 1023) / 1024} KiB"
+    else -> String.format(Locale.US, "%.1f MiB", bytes / (1024.0 * 1024.0))
+}
+
 fun parseTextAttachment(
     name: String,
     bytes: ByteArray,
     maxBytes: Int = MAX_ATTACHMENT_BYTES,
 ): AttachmentParseResult {
-    val safeName = name.trim().ifEmpty { "attachment.txt" }
+    val safeName = sanitizeAttachmentName(name)
     if (bytes.size > maxBytes) {
-        val sizeKib = (bytes.size + 1023) / 1024
         return AttachmentParseResult.Failure(
-            "Attachment is too large (${sizeKib} KiB). Maximum is ${maxBytes / 1024} KiB.",
+            attachmentTooLargeMessage(sizeBytes = bytes.size.toLong(), maxBytes = maxBytes),
         )
     }
     val text = try {
@@ -53,14 +92,29 @@ fun parseTextAttachment(
     return AttachmentParseResult.Success(AttachedText(name = safeName, text = text))
 }
 
+private fun codeFenceFor(text: String): String {
+    var maxRun = 0
+    var currentRun = 0
+    for (ch in text) {
+        if (ch == '`') {
+            currentRun += 1
+            if (currentRun > maxRun) maxRun = currentRun
+        } else {
+            currentRun = 0
+        }
+    }
+    return "`".repeat(maxOf(3, maxRun + 1))
+}
+
 fun buildUserMessageContent(input: String, attachment: AttachedText?): String {
     val trimmedInput = input.trim()
     if (attachment == null) return trimmedInput
+    val fence = codeFenceFor(attachment.text)
     val block = buildString {
-        appendLine("Attached: ${attachment.name}")
-        appendLine("```")
+        appendLine("Attached: ${sanitizeAttachmentName(attachment.name)}")
+        appendLine(fence)
         appendLine(attachment.text.trimEnd())
-        append("```")
+        append(fence)
     }
     return if (trimmedInput.isEmpty()) block else "$trimmedInput\n\n$block"
 }

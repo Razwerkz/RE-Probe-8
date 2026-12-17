@@ -1,6 +1,7 @@
 package com.redline.reprobe8.inference
 
 import java.io.File
+import java.io.IOException
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
@@ -84,9 +85,25 @@ class InferenceHistoryStore(
         val parsed = runCatching { json.decodeFromString<InferenceHistoryFile>(text) }.getOrNull()
             ?: return HistoryLoadResult(emptyList(), HistoryLoadIssue.CORRUPTED)
         if (parsed.version != HISTORY_FORMAT_VERSION) {
+            quarantineUnsupportedFile()
             return HistoryLoadResult(emptyList(), HistoryLoadIssue.VERSION_MISMATCH)
         }
         return HistoryLoadResult(parsed.sessions)
+    }
+
+    private fun quarantineUnsupportedFile() {
+        val parent = file.parentFile
+        val backup = if (parent != null) {
+            File(parent, file.name + ".bak")
+        } else {
+            File(file.absolutePath + ".bak")
+        }
+        runCatching {
+            if (backup.exists()) backup.delete()
+            if (!file.renameTo(backup)) {
+                file.copyTo(backup, overwrite = true)
+            }
+        }
     }
 
     /**
@@ -154,16 +171,21 @@ class InferenceHistoryStore(
         } else {
             File(file.absolutePath + ".tmp")
         }
-        runCatching {
+        var tempFailure: Throwable? = null
+        try {
             temp.writeText(payload)
-            if (!temp.renameTo(file)) {
-                file.writeText(payload)
-                temp.delete()
-            }
-        }.onFailure {
-            runCatching { file.writeText(payload) }
-            runCatching { temp.delete() }
+            if (temp.renameTo(file)) return
+        } catch (error: Throwable) {
+            tempFailure = error
         }
+        try {
+            file.writeText(payload)
+        } catch (error: Throwable) {
+            tempFailure?.let { error.addSuppressed(it) }
+            runCatching { temp.delete() }
+            throw IOException("Unable to write history file ${file.name}", error)
+        }
+        runCatching { temp.delete() }
     }
 
     private companion object {
