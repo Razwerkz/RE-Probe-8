@@ -33,6 +33,39 @@ internal fun configurationSelectionIsFatal(
 internal fun alternateSettingSelectionIsFatal(alternateSetting: Int, selected: Boolean): Boolean =
     alternateSetting != 0 && !selected
 
+internal fun isTargetConfigurationActive(
+    targetConfigurationId: Int,
+    targetConfigurationIndex: Int,
+    activeConfigurationId: Int?,
+): Boolean = if (activeConfigurationId != null) {
+    activeConfigurationId == targetConfigurationId
+} else {
+    // Android exposes no active-configuration getter; fall back to descriptor
+    // index 0 as the default configuration when GET_CONFIGURATION is unavailable.
+    targetConfigurationIndex == 0
+}
+
+internal fun hidRawTransferDenied(
+    sdkInt: Int,
+    permissionGranted: Boolean,
+    interfaceClass: Int,
+): Boolean = (interfaceClass and 0xFF) == 0x03 && hidPermissionRequired(sdkInt, permissionGranted)
+
+internal class QueuedRequestLifecycle {
+    var queued: Boolean = false
+        private set
+
+    fun onQueued() {
+        queued = true
+    }
+
+    fun onCompleted(matches: Boolean) {
+        if (matches) queued = false
+    }
+
+    fun requiresCancel(): Boolean = queued
+}
+
 internal fun cdcTimeoutMessage(timeoutMs: Int, vendorBridge: Boolean): String =
     if (vendorBridge) {
         "No CDC data received within ${timeoutMs}ms. Vendor UART bridges (CH340/CP210x) may " +
@@ -56,8 +89,9 @@ class UsbProbeEngine(private val context: Context) {
     suspend fun monitorCdc(device: UsbDevice, timeoutMs: Int = 2_000): ProbeResult =
         withContext(Dispatchers.IO) {
             probe(device) { connection ->
-                val vendorBridge = findInterface(device, 0x0A) == null
-                val dataInterface = findInterface(device, 0x0A)
+                val cdcDataInterface = findInterface(device, 0x0A)
+                val vendorBridge = cdcDataInterface == null
+                val dataInterface = cdcDataInterface
                     ?: findVendorSerialInterface(device)
                     ?: return@probe ProbeResult.Failure(
                         "No CDC data interface (class 0x0A) or supported UART bridge found.",
@@ -257,7 +291,7 @@ class UsbProbeEngine(private val context: Context) {
             if (usbInterface.interfaceClass and 0xFF == 0x03) {
                 val hidGranted = context.checkSelfPermission(DeclaredPermissions.ACCESS_HID) ==
                     PackageManager.PERMISSION_GRANTED
-                if (hidPermissionRequired(Build.VERSION.SDK_INT, hidGranted)) {
+                if (hidRawTransferDenied(Build.VERSION.SDK_INT, hidGranted, usbInterface.interfaceClass)) {
                     return@probe ProbeResult.Failure(
                         "Android 17 requires the ACCESS_HID permission before raw HID transfers.",
                     )
@@ -273,11 +307,20 @@ class UsbProbeEngine(private val context: Context) {
             } else {
                 true
             }
+            val isDefaultConfiguration = if (attemptConfiguration && !configurationSelected) {
+                isTargetConfigurationActive(
+                    targetConfigurationId = configurationId,
+                    targetConfigurationIndex = match.configurationIndex,
+                    activeConfigurationId = readActiveConfigurationId(connection, timeoutMs),
+                )
+            } else {
+                false
+            }
             if (
                 configurationSelectionIsFatal(
                     attempted = attemptConfiguration,
                     selected = configurationSelected,
-                    isDefaultConfiguration = match.configurationIndex == 0,
+                    isDefaultConfiguration = isDefaultConfiguration,
                 )
             ) {
                 return@probe ProbeResult.Failure(
@@ -430,7 +473,7 @@ class UsbProbeEngine(private val context: Context) {
             return connection.bulkTransfer(endpoint, buffer, offset, length, timeoutMs)
         }
         val request = UsbRequest()
-        var queued = false
+        val requestLifecycle = QueuedRequestLifecycle()
         return try {
             if (!request.initialize(connection, endpoint)) return -1
             val byteBuffer = if (endpoint.direction == UsbConstants.USB_DIR_IN) {
@@ -439,14 +482,14 @@ class UsbProbeEngine(private val context: Context) {
                 ByteBuffer.wrap(buffer, offset, length)
             }
             if (!request.queue(byteBuffer)) return -1
-            queued = true
+            requestLifecycle.onQueued()
             val completed = try {
                 connection.requestWait(timeoutMs.toLong())
             } catch (_: TimeoutException) {
                 return -1
             }
             if (completed !== request) return -1
-            queued = false
+            requestLifecycle.onCompleted(matches = true)
             if (endpoint.direction == UsbConstants.USB_DIR_IN) {
                 // Android sets the IN buffer position to the number of bytes transferred.
                 val received = byteBuffer.position().coerceIn(0, length)
@@ -461,14 +504,32 @@ class UsbProbeEngine(private val context: Context) {
         } catch (_: Exception) {
             -1
         } finally {
-            if (queued && runCatching { request.cancel() }.isFailure) {
-                // Request cancellation cleanup is best-effort.
-            }
+            if (requestLifecycle.requiresCancel()) cancelQueuedRequest(request)
             try {
                 request.close()
             } catch (_: Exception) {
                 // Request cleanup is best-effort.
             }
+        }
+    }
+
+    private fun readActiveConfigurationId(connection: UsbDeviceConnection, timeoutMs: Int): Int? {
+        val buffer = ByteArray(1)
+        val read = try {
+            // Standard device GET_CONFIGURATION request (bRequest 0x08).
+            connection.controlTransfer(0x80, 0x08, 0, 0, buffer, 1, timeoutMs)
+        } catch (_: Exception) {
+            -1
+        }
+        if (read < 1) return null
+        return buffer[0].toInt() and 0xFF
+    }
+
+    private fun cancelQueuedRequest(request: UsbRequest) {
+        try {
+            request.cancel()
+        } catch (_: Exception) {
+            // Request cancellation cleanup is best-effort.
         }
     }
 

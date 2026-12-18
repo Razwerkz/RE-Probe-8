@@ -219,18 +219,6 @@ class InferenceHistoryStoreTest {
     }
 
     @Test
-    fun `surrogate safe truncation never splits a utf16 pair`() {
-        val emoji = "\uD83D\uDE00"
-        val text = "a$emoji$emoji"
-
-        assertEquals(text, truncatePreservingSurrogates(text, text.length))
-        assertEquals("", truncatePreservingSurrogates(text, 0))
-        assertEquals("a", truncatePreservingSurrogates(text, 2))
-        assertEquals("a$emoji", truncatePreservingSurrogates(text, 3))
-        assertFalse(truncatePreservingSurrogates(text, 2).lastOrNull()?.isHighSurrogate() ?: false)
-    }
-
-    @Test
     fun `save trims emoji content without leaving unpaired surrogates`() {
         val store = store(maxBytes = 1_200, maxSessions = 10)
         val emoji = "\uD83D\uDE00"

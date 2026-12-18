@@ -210,13 +210,24 @@ class EngagementWorkspaceTest {
             title = "Target B finding",
             severityInput = "HIGH",
             severityRationale = "Evidence from target B only.",
-            location = "10.0.0.2",
+            location = "http://10.0.0.2:8080/",
         ).getOrThrow()
 
         assertEquals(listOf(evidenceB), finding.evidence)
         val coverage = workspace.coverage(listOf("10.0.0.1", "10.0.0.2"))
         assertEquals(0, coverage.targets.first { it.target == "10.0.0.1" }.findingCount)
         assertEquals(1, coverage.targets.first { it.target == "10.0.0.2" }.findingCount)
+    }
+
+    @Test
+    fun `normalizes evidence location from host port and URLs`() {
+        assertEquals("10.0.0.2", normalizeLocationTarget("10.0.0.2"))
+        assertEquals("10.0.0.2", normalizeLocationTarget("10.0.0.2:8080"))
+        assertEquals("10.0.0.2", normalizeLocationTarget("http://10.0.0.2:8080/path"))
+        assertEquals("10.0.0.2", normalizeLocationTarget("HTTPS://10.0.0.2/"))
+        assertEquals("::1", normalizeLocationTarget("[::1]:8080"))
+        assertEquals("::1", normalizeLocationTarget("::1"))
+        assertEquals(null, normalizeLocationTarget("   "))
     }
 
     @Test

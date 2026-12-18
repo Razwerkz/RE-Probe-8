@@ -296,6 +296,41 @@ class ContextTrimmerTest {
     }
 
     @Test
+    fun `active newest turn fits fully before oversized pinned turn gets remaining budget`() {
+        val system = ChatMessage.system("sys")
+        val pinned = ChatMessage.user("p:" + "p".repeat(4000))
+        val active = ChatMessage.user("n".repeat(224))
+        val history = listOf(system, pinned, active)
+        val budget = 105
+
+        val plan = ContextTrimmer.trimWithPlan(
+            history,
+            "gemma-4-E4B-it-Q4_0",
+            budgetTokens = budget,
+            pinnedIndices = setOf(1),
+        )
+
+        assertEquals(active, plan.messages.lastOrNull())
+        assertTrue(
+            "pinned older turn should still be represented",
+            plan.messages.any { it.role == ChatMessage.ROLE_USER && it.content.startsWith("p:") },
+        )
+        assertTrue(ContextTrimmer.estimateTokens(plan.messages) <= budget)
+    }
+
+    @Test
+    fun `surrogate safe truncation never splits a utf16 pair`() {
+        val emoji = "\uD83D\uDE00"
+        val text = "a$emoji$emoji"
+
+        assertEquals(text, truncatePreservingSurrogates(text, text.length))
+        assertEquals("", truncatePreservingSurrogates(text, 0))
+        assertEquals("a", truncatePreservingSurrogates(text, 2))
+        assertEquals("a$emoji", truncatePreservingSurrogates(text, 3))
+        assertFalse(truncatePreservingSurrogates(text, 2).lastOrNull()?.isHighSurrogate() ?: false)
+    }
+
+    @Test
     fun `pinned groups are capped to the token budget`() {
         val system = ChatMessage.system("sys")
         val history = listOf(system) + (0 until 3).flatMap { i ->

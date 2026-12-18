@@ -1,5 +1,12 @@
 package com.redline.reprobe8.llm
 
+fun truncatePreservingSurrogates(content: String, maxChars: Int): String {
+    if (content.length <= maxChars) return content
+    if (maxChars <= 0) return ""
+    val end = if (Character.isHighSurrogate(content[maxChars - 1])) maxChars - 1 else maxChars
+    return content.substring(0, end.coerceAtLeast(0))
+}
+
 /**
  * Keeps chat history inside the model's context window without a tokenizer:
  * estimates tokens from character length (4 chars/token) plus a small per-message
@@ -130,17 +137,19 @@ object ContextTrimmer {
             return TrimPlan(systemMessages, systemIndices.toSet(), allIndices - systemIndices.toSet())
         }
 
-        // Reserve a guaranteed slice for the active newest user turn before
-        // fitting older pinned groups, so an oversized pinned turn can never
-        // consume the entire remaining budget and omit the latest prompt.
-        // Then fit older pinned groups within the unreserved budget, fit the
-        // active turn, and finally fit older unpinned groups newest-first.
-        // Output is reassembled in original chronological order.
+        // Reserve a guaranteed slice for the active newest user turn (up to
+        // three quarters of remaining budget when the active turn is
+        // oversized) before fitting older pinned groups, so an oversized
+        // pinned turn can never consume the entire remaining budget and omit
+        // the latest prompt. Then fit older pinned groups within the
+        // unreserved budget, fit the active turn, and finally fit older
+        // unpinned groups newest-first. Output is reassembled in original
+        // chronological order.
         val activeGroupIndex = keptGroupIndices.last()
         val activeGroupTokens = estimateTokens(groups[activeGroupIndex].messages.map { it.message })
         val activeReserve = minOf(
             activeGroupTokens,
-            maxOf(1, budgetLeft / 2),
+            budgetLeft - budgetLeft / 4,
         ).coerceAtMost(budgetLeft)
         val fittedByGroup = mutableMapOf<Int, List<IndexedMessage>>()
         fun fitGroup(groupIndex: Int) {
@@ -234,7 +243,7 @@ object ContextTrimmer {
             val message = indexed.message
             val contentTokens = estimateTokens(message.content)
             val allowedTokens = minOf(contentTokens, contentBudget)
-            val truncatedContent = truncateContent(message.content, allowedTokens * CHARS_PER_TOKEN)
+            val truncatedContent = truncatePreservingSurrogates(message.content, allowedTokens * CHARS_PER_TOKEN)
             contentBudget -= estimateTokens(truncatedContent)
             if (
                 message.role != ChatMessage.ROLE_USER &&
@@ -248,10 +257,4 @@ object ContextTrimmer {
         }
     }
 
-    private fun truncateContent(content: String, maxChars: Int): String {
-        if (content.length <= maxChars) return content
-        if (maxChars <= 0) return ""
-        val end = if (Character.isHighSurrogate(content[maxChars - 1])) maxChars - 1 else maxChars
-        return content.substring(0, end.coerceAtLeast(0))
-    }
 }

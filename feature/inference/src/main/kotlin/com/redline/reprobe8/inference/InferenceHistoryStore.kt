@@ -1,5 +1,6 @@
 package com.redline.reprobe8.inference
 
+import com.redline.reprobe8.llm.truncatePreservingSurrogates
 import java.io.File
 import java.io.IOException
 import kotlinx.serialization.Serializable
@@ -9,13 +10,6 @@ import kotlinx.serialization.json.Json
 const val HISTORY_FORMAT_VERSION = 1
 const val MAX_HISTORY_FILE_BYTES = 512 * 1024
 const val MAX_STORED_SESSIONS = 30
-
-internal fun truncatePreservingSurrogates(content: String, maxChars: Int): String {
-    if (content.length <= maxChars) return content
-    if (maxChars <= 0) return ""
-    val end = if (Character.isHighSurrogate(content[maxChars - 1])) maxChars - 1 else maxChars
-    return content.substring(0, end.coerceAtLeast(0))
-}
 
 @Serializable
 data class StoredChatMessage(

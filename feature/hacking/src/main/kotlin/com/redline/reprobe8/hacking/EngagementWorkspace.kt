@@ -14,6 +14,21 @@ import com.redline.reprobe8.agent.workspace.IntentStatus
 import com.redline.reprobe8.agent.workspace.WorkspaceMetrics
 import com.redline.reprobe8.agent.workspace.WorkspaceSnapshot
 
+internal fun normalizeLocationTarget(raw: String?): String? {
+    val trimmed = raw?.trim()?.lowercase()?.takeIf { it.isNotEmpty() } ?: return null
+    val withoutScheme = trimmed.substringAfter("://", trimmed)
+    val authority = withoutScheme
+        .substringBefore('/')
+        .substringBefore('?')
+        .substringBefore('#')
+    val host = when {
+        authority.startsWith("[") -> authority.substringBefore(']').removePrefix("[")
+        authority.count { it == ':' } == 1 -> authority.substringBefore(':')
+        else -> authority
+    }.trimEnd('.')
+    return host.takeIf { it.isNotEmpty() }
+}
+
 /**
  * Phone-local, in-memory engagement workspace.
  *
@@ -244,11 +259,11 @@ class EngagementWorkspace {
                 .mapNotNull { it.evidenceId }
                 .toSet()
         }
-        val normalizedLocation = location?.trim()?.lowercase()?.takeIf { it.isNotEmpty() }
+        val normalizedLocation = normalizeLocationTarget(location)
         val currentGoalEvidence = evidence.filter { it.id in currentGoalEvidenceIds }
         val matchesLocation: (EvidenceRecord) -> Boolean = { record ->
             normalizedLocation != null &&
-                record.target?.trim()?.lowercase() == normalizedLocation
+                normalizeLocationTarget(record.target) == normalizedLocation
         }
         val selected = when {
             normalizedLocation != null -> {

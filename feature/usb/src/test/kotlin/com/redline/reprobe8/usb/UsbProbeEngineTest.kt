@@ -61,6 +61,87 @@ class UsbProbeEngineTest {
     }
 
     @Test
+    fun `active configuration detection prefers queried configuration id over index fallback`() {
+        assertTrue(
+            isTargetConfigurationActive(
+                targetConfigurationId = 2,
+                targetConfigurationIndex = 0,
+                activeConfigurationId = 2,
+            ),
+        )
+        assertFalse(
+            isTargetConfigurationActive(
+                targetConfigurationId = 1,
+                targetConfigurationIndex = 0,
+                activeConfigurationId = 2,
+            ),
+        )
+        assertTrue(
+            isTargetConfigurationActive(
+                targetConfigurationId = 3,
+                targetConfigurationIndex = 0,
+                activeConfigurationId = null,
+            ),
+        )
+        assertFalse(
+            isTargetConfigurationActive(
+                targetConfigurationId = 2,
+                targetConfigurationIndex = 1,
+                activeConfigurationId = null,
+            ),
+        )
+    }
+
+    @Test
+    fun `queued request lifecycle requires cancel until matching completion`() {
+        val lifecycle = QueuedRequestLifecycle()
+        assertFalse(lifecycle.requiresCancel())
+        lifecycle.onQueued()
+        assertTrue(lifecycle.requiresCancel())
+        lifecycle.onCompleted(matches = false)
+        assertTrue(lifecycle.requiresCancel())
+        lifecycle.onCompleted(matches = true)
+        assertFalse(lifecycle.requiresCancel())
+
+        lifecycle.onQueued()
+        assertTrue(lifecycle.requiresCancel())
+        lifecycle.onCompleted(matches = true)
+        assertFalse(lifecycle.requiresCancel())
+    }
+
+    @Test
+    fun `raw HID permission gate applies only to HID interfaces on API 37 plus`() {
+        assertTrue(
+            hidRawTransferDenied(
+                sdkInt = 37,
+                permissionGranted = false,
+                interfaceClass = 0x03,
+            ),
+        )
+        assertFalse(
+            hidRawTransferDenied(
+                sdkInt = 37,
+                permissionGranted = true,
+                interfaceClass = 0x03,
+            ),
+        )
+        assertFalse(
+            hidRawTransferDenied(
+                sdkInt = 37,
+                permissionGranted = false,
+                interfaceClass = 0xFF,
+            ),
+        )
+        assertFalse(
+            hidRawTransferDenied(
+                sdkInt = 36,
+                permissionGranted = false,
+                interfaceClass = 0x03,
+            ),
+        )
+    }
+
+    @Test
     fun `vendor uart timeout message mentions vendor specific initialization`() {
         val standard = cdcTimeoutMessage(timeoutMs = 2_000, vendorBridge = false)
         assertTrue(standard.contains("2000ms"))
