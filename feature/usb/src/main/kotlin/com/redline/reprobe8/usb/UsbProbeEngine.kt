@@ -21,6 +21,26 @@ import kotlinx.coroutines.withContext
 internal fun hidPermissionRequired(sdkInt: Int, permissionGranted: Boolean): Boolean =
     sdkInt >= 37 && !permissionGranted
 
+internal fun shouldAttemptConfigurationSelection(configurationCount: Int): Boolean =
+    configurationCount > 1
+
+internal fun configurationSelectionIsFatal(
+    attempted: Boolean,
+    selected: Boolean,
+    isDefaultConfiguration: Boolean,
+): Boolean = attempted && !selected && !isDefaultConfiguration
+
+internal fun alternateSettingSelectionIsFatal(alternateSetting: Int, selected: Boolean): Boolean =
+    alternateSetting != 0 && !selected
+
+internal fun cdcTimeoutMessage(timeoutMs: Int, vendorBridge: Boolean): String =
+    if (vendorBridge) {
+        "No CDC data received within ${timeoutMs}ms. Vendor UART bridges (CH340/CP210x) may " +
+            "require vendor-specific baud/line initialization before emitting RX data."
+    } else {
+        "No CDC data received within ${timeoutMs}ms."
+    }
+
 /**
  * Permission-gated, user-initiated USB class probes. Every probe opens one
  * device, claims one interface, performs one bounded read-only operation, then
@@ -36,6 +56,7 @@ class UsbProbeEngine(private val context: Context) {
     suspend fun monitorCdc(device: UsbDevice, timeoutMs: Int = 2_000): ProbeResult =
         withContext(Dispatchers.IO) {
             probe(device) { connection ->
+                val vendorBridge = findInterface(device, 0x0A) == null
                 val dataInterface = findInterface(device, 0x0A)
                     ?: findVendorSerialInterface(device)
                     ?: return@probe ProbeResult.Failure(
@@ -43,7 +64,7 @@ class UsbProbeEngine(private val context: Context) {
                     )
                 val input = bulkInputEndpoint(dataInterface)
                     ?: return@probe ProbeResult.Failure("No bulk IN endpoint on the CDC data interface.")
-                val communication = findInterface(device, 0x02)
+                val communication = findInterface(device, 0x02)?.takeIf { it.id != dataInterface.id }
                 if (!claim(connection, dataInterface)) {
                     return@probe ProbeResult.Failure("Could not claim CDC data interface.")
                 }
@@ -56,7 +77,7 @@ class UsbProbeEngine(private val context: Context) {
                     val buffer = ByteArray(input.maxPacketSize.coerceAtLeast(64))
                     val read = connection.bulkTransfer(input, buffer, buffer.size, timeoutMs)
                     if (read <= 0) {
-                        ProbeResult.Failure("No CDC data received within ${timeoutMs}ms.")
+                        ProbeResult.Failure(cdcTimeoutMessage(timeoutMs, vendorBridge))
                     } else {
                         ProbeResult.Success(
                             title = "CDC / SERIAL MONITOR",
@@ -233,12 +254,32 @@ class UsbProbeEngine(private val context: Context) {
             if (!directionIn && payload.isEmpty()) {
                 return@probe ProbeResult.Failure("Raw OUT payload is empty.")
             }
-            val configurationSelected = try {
-                connection.setConfiguration(match.configuration)
-            } catch (_: Exception) {
-                false
+            if (usbInterface.interfaceClass and 0xFF == 0x03) {
+                val hidGranted = context.checkSelfPermission(DeclaredPermissions.ACCESS_HID) ==
+                    PackageManager.PERMISSION_GRANTED
+                if (hidPermissionRequired(Build.VERSION.SDK_INT, hidGranted)) {
+                    return@probe ProbeResult.Failure(
+                        "Android 17 requires the ACCESS_HID permission before raw HID transfers.",
+                    )
+                }
             }
-            if (!configurationSelected) {
+            val attemptConfiguration = shouldAttemptConfigurationSelection(device.configurationCount)
+            val configurationSelected = if (attemptConfiguration) {
+                try {
+                    connection.setConfiguration(match.configuration)
+                } catch (_: Exception) {
+                    false
+                }
+            } else {
+                true
+            }
+            if (
+                configurationSelectionIsFatal(
+                    attempted = attemptConfiguration,
+                    selected = configurationSelected,
+                    isDefaultConfiguration = match.configurationIndex == 0,
+                )
+            ) {
                 return@probe ProbeResult.Failure(
                     "Could not select configuration $configurationId for interface $interfaceId.",
                 )
@@ -252,7 +293,7 @@ class UsbProbeEngine(private val context: Context) {
                 } catch (_: Exception) {
                     false
                 }
-                if (!selected) {
+                if (alternateSettingSelectionIsFatal(usbInterface.alternateSetting, selected)) {
                     return@probe ProbeResult.Failure(
                         "Could not select alternate setting ${usbInterface.alternateSetting} " +
                             "for interface ${usbInterface.id}.",
@@ -389,7 +430,7 @@ class UsbProbeEngine(private val context: Context) {
             return connection.bulkTransfer(endpoint, buffer, offset, length, timeoutMs)
         }
         val request = UsbRequest()
-        var cancelBeforeClose = false
+        var queued = false
         return try {
             if (!request.initialize(connection, endpoint)) return -1
             val byteBuffer = if (endpoint.direction == UsbConstants.USB_DIR_IN) {
@@ -398,16 +439,14 @@ class UsbProbeEngine(private val context: Context) {
                 ByteBuffer.wrap(buffer, offset, length)
             }
             if (!request.queue(byteBuffer)) return -1
+            queued = true
             val completed = try {
                 connection.requestWait(timeoutMs.toLong())
             } catch (_: TimeoutException) {
-                cancelBeforeClose = true
                 return -1
             }
-            if (completed !== request) {
-                cancelBeforeClose = true
-                return -1
-            }
+            if (completed !== request) return -1
+            queued = false
             if (endpoint.direction == UsbConstants.USB_DIR_IN) {
                 // Android sets the IN buffer position to the number of bytes transferred.
                 val received = byteBuffer.position().coerceIn(0, length)
@@ -422,12 +461,8 @@ class UsbProbeEngine(private val context: Context) {
         } catch (_: Exception) {
             -1
         } finally {
-            if (cancelBeforeClose) {
-                try {
-                    request.cancel()
-                } catch (_: Exception) {
-                    // Request cancellation cleanup is best-effort.
-                }
+            if (queued && runCatching { request.cancel() }.isFailure) {
+                // Request cancellation cleanup is best-effort.
             }
             try {
                 request.close()
@@ -483,6 +518,7 @@ class UsbProbeEngine(private val context: Context) {
     }
 
     private data class EndpointMatch(
+        val configurationIndex: Int,
         val configuration: UsbConfiguration,
         val usbInterface: UsbInterface,
         val endpoint: UsbEndpoint,
@@ -505,6 +541,7 @@ class UsbProbeEngine(private val context: Context) {
                     val endpoint = runCatching { usbInterface.getEndpoint(endpointIndex) }.getOrNull() ?: continue
                     if (endpoint.address == endpointAddress) {
                         return EndpointMatch(
+                            configurationIndex = configurationIndex,
                             configuration = configuration,
                             usbInterface = usbInterface,
                             endpoint = endpoint,

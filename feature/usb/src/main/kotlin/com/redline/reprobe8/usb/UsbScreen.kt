@@ -94,7 +94,7 @@ fun UsbScreen(
             pendingHidAction?.invoke()
         } else {
             probeResult = UsbProbeEngine.ProbeResult.Failure(
-                "Android 17 requires the ACCESS_HID permission before monitoring HID devices.",
+                "Android 17 requires the ACCESS_HID permission before accessing HID devices.",
             )
         }
         pendingHidAction = null
@@ -342,16 +342,30 @@ fun UsbScreen(
             onDismiss = { rawDialogDevice = null },
             onExecute = { option, payload ->
                 rawDialogDevice = null
-                runProbe(device.deviceId) {
-                    engine.rawTransfer(
-                        device = it,
-                        configurationId = option.configurationId,
-                        interfaceId = option.interfaceId,
-                        alternateSetting = option.alternateSetting,
-                        endpointAddress = option.endpoint.address,
-                        directionIn = option.endpoint.direction.equals("IN", ignoreCase = true),
-                        payload = payload,
-                    )
+                val action = {
+                    runProbe(device.deviceId) {
+                        engine.rawTransfer(
+                            device = it,
+                            configurationId = option.configurationId,
+                            interfaceId = option.interfaceId,
+                            alternateSetting = option.alternateSetting,
+                            endpointAddress = option.endpoint.address,
+                            directionIn = option.endpoint.direction.equals("IN", ignoreCase = true),
+                            payload = payload,
+                        )
+                    }
+                }
+                if (option.interfaceClass and 0xFF == 0x03) {
+                    val granted = ContextCompat.checkSelfPermission(context, DeclaredPermissions.ACCESS_HID) ==
+                        PackageManager.PERMISSION_GRANTED
+                    if (hidPermissionRequired(Build.VERSION.SDK_INT, granted)) {
+                        pendingHidAction = action
+                        hidPermissionLauncher.launch(DeclaredPermissions.ACCESS_HID)
+                    } else {
+                        action()
+                    }
+                } else {
+                    action()
                 }
             },
         )
@@ -591,6 +605,7 @@ private fun UsbDeviceCard(
 private data class RawEndpointOption(
     val configurationId: Int,
     val interfaceId: Int,
+    val interfaceClass: Int,
     val alternateSetting: Int,
     val endpoint: UsbEndpointDescriptor,
 ) {
@@ -607,6 +622,7 @@ private fun rawEndpointOptions(device: UsbDeviceDescriptor): List<RawEndpointOpt
                     RawEndpointOption(
                         configurationId = configuration.id,
                         interfaceId = usbInterface.id,
+                        interfaceClass = usbInterface.classCode,
                         alternateSetting = usbInterface.alternateSetting,
                         endpoint = endpoint,
                     )
