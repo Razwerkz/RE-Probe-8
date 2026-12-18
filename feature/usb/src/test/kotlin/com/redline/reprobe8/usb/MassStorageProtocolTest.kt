@@ -2,6 +2,9 @@ package com.redline.reprobe8.usb
 
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -90,6 +93,48 @@ class MassStorageProtocolTest {
         littleEndian(valid, 4, 42)
         assertTrue(runCatching { MassStorageProtocol.parseCsw(valid, expectedTag = 99) }.isFailure)
         assertTrue(runCatching { MassStorageProtocol.parseCsw(valid, expectedTag = 42) }.isSuccess)
+    }
+
+    @Test
+    fun `accepts short inquiry response when residue matches remaining length`() {
+        val full = ByteArray(36)
+        "SanDisk".toByteArray().copyInto(full, 8)
+        "Ultra USB".toByteArray().copyInto(full, 16)
+        "1.00".toByteArray().copyInto(full, 32)
+
+        val parsedFull = MassStorageProtocol.parseInquiryWithResidue(full, residue = 0)
+        assertNotNull(parsedFull)
+        assertEquals("SanDisk", parsedFull!!.vendor)
+
+        val short = full.copyOf(34)
+        val parsedShort = MassStorageProtocol.parseInquiryWithResidue(short, residue = 2)
+        assertNotNull(parsedShort)
+        assertEquals("SanDisk", parsedShort!!.vendor)
+        assertEquals("Ultra USB", parsedShort.product)
+
+        assertNull(MassStorageProtocol.parseInquiryWithResidue(short, residue = 1))
+        assertNull(MassStorageProtocol.parseInquiryWithResidue(short, residue = 0))
+        assertNull(MassStorageProtocol.parseInquiryWithResidue(short, residue = 4))
+    }
+
+    @Test
+    fun `formats mass storage lines with unavailable capacity fallback`() {
+        val inquiry = MscInquiry(vendor = "SanDisk", product = "Ultra USB", revision = "1.00")
+
+        val unavailable = formatMassStorageProbeLines("SanDisk Ultra USB", inquiry, capacity = null)
+        assertTrue(unavailable.contains("Device: SanDisk Ultra USB"))
+        assertTrue(unavailable.contains("Vendor: SanDisk"))
+        assertTrue(unavailable.contains("Product: Ultra USB"))
+        assertTrue(unavailable.contains("Revision: 1.00"))
+        assertTrue(unavailable.contains("Capacity: unavailable / no media"))
+        assertTrue(unavailable.any { it.startsWith("Read-only:") })
+
+        val capacity = MscCapacity(lastLba = 1000L, blockSize = 512L)
+        val withCapacity = formatMassStorageProbeLines("SanDisk Ultra USB", inquiry, capacity)
+        assertTrue(withCapacity.contains("Last LBA: 1000"))
+        assertTrue(withCapacity.contains("Block size: 512 bytes"))
+        assertTrue(withCapacity.contains("Capacity: 500.5 KiB"))
+        assertFalse(withCapacity.contains("Capacity: unavailable / no media"))
     }
 
     @Test

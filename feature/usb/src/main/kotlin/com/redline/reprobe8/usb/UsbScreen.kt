@@ -2,11 +2,17 @@ package com.redline.reprobe8.usb
 
 import android.app.PendingIntent
 import android.content.BroadcastReceiver
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
+import android.content.pm.PackageManager
 import android.hardware.usb.UsbDevice
 import android.hardware.usb.UsbManager
+import android.os.Build
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -19,7 +25,6 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -51,9 +56,11 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
+import com.redline.reprobe8.plugin.DeclaredPermissions
 import com.redline.reprobe8.plugin.theme.ReProbeColors
 import com.redline.reprobe8.plugin.ui.ProbeLinesDialog
 import com.redline.reprobe8.plugin.ui.ProbeStatusPill
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -79,31 +86,64 @@ fun UsbScreen(
     var isProbing by remember { mutableStateOf(false) }
     var probeResult by remember { mutableStateOf<UsbProbeEngine.ProbeResult?>(null) }
     var rawDialogDevice by remember { mutableStateOf<UsbDeviceDescriptor?>(null) }
+    var pendingHidAction by remember { mutableStateOf<(() -> Unit)?>(null) }
+    val hidPermissionLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission(),
+    ) { granted ->
+        if (granted) {
+            pendingHidAction?.invoke()
+        } else {
+            probeResult = UsbProbeEngine.ProbeResult.Failure(
+                "Android 17 requires the ACCESS_HID permission before monitoring HID devices.",
+            )
+        }
+        pendingHidAction = null
+    }
 
     LaunchedEffect(collector, refreshToken) {
         isScanning = true
         scanError = null
-        runCatching { withContext(Dispatchers.IO) { collector.collect() } }
-            .onSuccess { snapshot = it }
-            .onFailure { scanError = it.message ?: it::class.simpleName ?: "USB descriptor scan failed" }
+        try {
+            snapshot = withContext(Dispatchers.IO) { collector.collect() }
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (error: Throwable) {
+            scanError = error.message ?: error::class.simpleName ?: "USB descriptor scan failed"
+        }
         isScanning = false
     }
 
     DisposableEffect(context) {
-        val receiver = object : BroadcastReceiver() {
+        val deviceReceiver = object : BroadcastReceiver() {
             override fun onReceive(context: Context?, intent: Intent?) {
                 refreshToken += 1
             }
         }
-        val filter = IntentFilter().apply {
+        val permissionReceiver = object : BroadcastReceiver() {
+            override fun onReceive(context: Context?, intent: Intent?) {
+                refreshToken += 1
+            }
+        }
+        val deviceFilter = IntentFilter().apply {
             addAction(UsbManager.ACTION_USB_DEVICE_ATTACHED)
             addAction(UsbManager.ACTION_USB_DEVICE_DETACHED)
-            addAction(ACTION_USB_PERMISSION)
         }
-        ContextCompat.registerReceiver(context, receiver, filter, ContextCompat.RECEIVER_EXPORTED)
+        val permissionFilter = IntentFilter(ACTION_USB_PERMISSION)
+        ContextCompat.registerReceiver(context, deviceReceiver, deviceFilter, ContextCompat.RECEIVER_EXPORTED)
+        ContextCompat.registerReceiver(
+            context,
+            permissionReceiver,
+            permissionFilter,
+            ContextCompat.RECEIVER_NOT_EXPORTED,
+        )
         onDispose {
             try {
-                context.unregisterReceiver(receiver)
+                context.unregisterReceiver(deviceReceiver)
+            } catch (_: IllegalArgumentException) {
+                // Receiver was already unregistered by the system.
+            }
+            try {
+                context.unregisterReceiver(permissionReceiver)
             } catch (_: IllegalArgumentException) {
                 // Receiver was already unregistered by the system.
             }
@@ -140,12 +180,23 @@ fun UsbScreen(
         }
     }
 
+    fun runHidProbe(deviceId: Int) {
+        val action = { runProbe(deviceId) { engine.monitorHid(it) } }
+        val granted = ContextCompat.checkSelfPermission(context, DeclaredPermissions.ACCESS_HID) ==
+            PackageManager.PERMISSION_GRANTED
+        if (!hidPermissionRequired(Build.VERSION.SDK_INT, granted)) {
+            action()
+        } else {
+            pendingHidAction = action
+            hidPermissionLauncher.launch(DeclaredPermissions.ACCESS_HID)
+        }
+    }
+
     val current = snapshot
     Column(
         modifier = modifier
             .fillMaxSize()
             .background(ReProbeColors.Charcoal)
-            .safeDrawingPadding()
             .verticalScroll(rememberScrollState())
             .padding(16.dp),
     ) {
@@ -239,12 +290,13 @@ fun UsbScreen(
                         runProbe(device.deviceId) { engine.monitorCdc(it) }
                     },
                     onHidMonitor = {
-                        runProbe(device.deviceId) { engine.monitorHid(it) }
+                        runHidProbe(device.deviceId)
                     },
                     onInquireMassStorage = {
                         runProbe(device.deviceId) { engine.inquireMassStorage(it) }
                     },
                     onRawEndpoint = { rawDialogDevice = device },
+                    onSendDescriptors = { onSendToInference(formatUsbDeviceTree(device)) },
                 )
                 Spacer(Modifier.height(10.dp))
             }
@@ -288,13 +340,16 @@ fun UsbScreen(
         RawEndpointDialog(
             device = device,
             onDismiss = { rawDialogDevice = null },
-            onExecute = { endpoint, payload ->
+            onExecute = { option, payload ->
                 rawDialogDevice = null
                 runProbe(device.deviceId) {
                     engine.rawTransfer(
                         device = it,
-                        endpointAddress = endpoint.address,
-                        directionIn = endpoint.direction.equals("IN", ignoreCase = true),
+                        configurationId = option.configurationId,
+                        interfaceId = option.interfaceId,
+                        alternateSetting = option.alternateSetting,
+                        endpointAddress = option.endpoint.address,
+                        directionIn = option.endpoint.direction.equals("IN", ignoreCase = true),
                         payload = payload,
                     )
                 }
@@ -340,8 +395,12 @@ private fun UsbDeviceCard(
     onHidMonitor: () -> Unit,
     onInquireMassStorage: () -> Unit,
     onRawEndpoint: () -> Unit,
+    onSendDescriptors: () -> Unit,
 ) {
+    val context = LocalContext.current.applicationContext
     var expanded by rememberSaveable(device.deviceId) { mutableStateOf(true) }
+    var copied by rememberSaveable(device.deviceId) { mutableStateOf(false) }
+    val descriptorTree = remember(device) { formatUsbDeviceTree(device) }
     val endpointCount = device.configurations.sumOf { configuration ->
         configuration.interfaces.sumOf { it.endpoints.size }
     }
@@ -389,6 +448,36 @@ private fun UsbDeviceCard(
                 style = MaterialTheme.typography.labelSmall,
                 color = ReProbeColors.TextSecondary,
             )
+
+            Spacer(Modifier.height(6.dp))
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(2.dp),
+            ) {
+                TextButton(
+                    onClick = {
+                        val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                        clipboard?.setPrimaryClip(
+                            ClipData.newPlainText("RE Probe 8 USB descriptors", descriptorTree),
+                        )
+                        copied = true
+                    },
+                ) {
+                    Text(
+                        text = if (copied) "COPIED" else "COPY",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = ReProbeColors.TextSecondary,
+                    )
+                }
+                TextButton(onClick = onSendDescriptors) {
+                    Text(
+                        text = "SEND DESCRIPTORS TO INFERENCE",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = ReProbeColors.Crimson,
+                    )
+                }
+            }
 
             Spacer(Modifier.height(8.dp))
             if (!device.permissionsGranted) {
@@ -485,7 +574,7 @@ private fun UsbDeviceCard(
                     border = BorderStroke(1.dp, ReProbeColors.Border),
                 ) {
                     Text(
-                        text = formatUsbDeviceTree(device),
+                        text = descriptorTree,
                         style = MaterialTheme.typography.labelSmall.copy(
                             fontFamily = FontFamily.Monospace,
                             lineHeight = 15.sp,
@@ -500,16 +589,28 @@ private fun UsbDeviceCard(
 }
 
 private data class RawEndpointOption(
+    val configurationId: Int,
     val interfaceId: Int,
+    val alternateSetting: Int,
     val endpoint: UsbEndpointDescriptor,
-)
+) {
+    val key: String
+        get() = "$configurationId:$interfaceId:$alternateSetting:${endpoint.address}"
+}
 
 private fun rawEndpointOptions(device: UsbDeviceDescriptor): List<RawEndpointOption> =
     device.configurations.flatMap { configuration ->
         configuration.interfaces.flatMap { usbInterface ->
             usbInterface.endpoints
                 .filter(RawTransfer::isSupportedEndpoint)
-                .map { endpoint -> RawEndpointOption(usbInterface.id, endpoint) }
+                .map { endpoint ->
+                    RawEndpointOption(
+                        configurationId = configuration.id,
+                        interfaceId = usbInterface.id,
+                        alternateSetting = usbInterface.alternateSetting,
+                        endpoint = endpoint,
+                    )
+                }
         }
     }
 
@@ -517,17 +618,15 @@ private fun rawEndpointOptions(device: UsbDeviceDescriptor): List<RawEndpointOpt
 private fun RawEndpointDialog(
     device: UsbDeviceDescriptor,
     onDismiss: () -> Unit,
-    onExecute: (UsbEndpointDescriptor, ByteArray) -> Unit,
+    onExecute: (RawEndpointOption, ByteArray) -> Unit,
 ) {
-    val options = remember(device) { rawEndpointOptions(device) }
-    var selectedKey by rememberSaveable { mutableStateOf<String?>(null) }
-    var payloadText by rememberSaveable { mutableStateOf("") }
-    var receiveLengthText by rememberSaveable { mutableStateOf("64") }
-    var confirmed by rememberSaveable { mutableStateOf(false) }
-    var error by remember { mutableStateOf<String?>(null) }
-    val selected = options.firstOrNull { option ->
-        "${option.interfaceId}:${option.endpoint.address}" == selectedKey
-    }
+    val options = remember(device.deviceId, device) { rawEndpointOptions(device) }
+    var selectedKey by rememberSaveable(device.deviceId) { mutableStateOf<String?>(null) }
+    var payloadText by rememberSaveable(device.deviceId) { mutableStateOf("") }
+    var receiveLengthText by rememberSaveable(device.deviceId) { mutableStateOf("64") }
+    var confirmed by rememberSaveable(device.deviceId) { mutableStateOf(false) }
+    var error by remember(device.deviceId) { mutableStateOf<String?>(null) }
+    val selected = options.firstOrNull { option -> option.key == selectedKey }
 
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -550,13 +649,19 @@ private fun RawEndpointDialog(
                 )
                 Spacer(Modifier.height(8.dp))
                 options.forEach { option ->
-                    val key = "${option.interfaceId}:${option.endpoint.address}"
+                    val key = option.key
                     val isSelected = key == selectedKey
                     Surface(
                         modifier = Modifier
                             .fillMaxWidth()
                             .padding(vertical = 2.dp)
-                            .clickable { selectedKey = key },
+                            .clickable {
+                                if (selectedKey != key) {
+                                    selectedKey = key
+                                    confirmed = false
+                                    error = null
+                                }
+                            },
                         shape = RoundedCornerShape(6.dp),
                         color = if (isSelected) ReProbeColors.CrimsonDim.copy(alpha = 0.45f) else ReProbeColors.Charcoal,
                         border = BorderStroke(
@@ -566,7 +671,8 @@ private fun RawEndpointDialog(
                     ) {
                         Column(modifier = Modifier.padding(9.dp)) {
                             Text(
-                                text = "IF ${option.interfaceId} · EP 0x" +
+                                text = "CFG ${option.configurationId} · IF ${option.interfaceId} ALT " +
+                                    "${option.alternateSetting} · EP 0x" +
                                     option.endpoint.address.toString(16).uppercase().padStart(2, '0') +
                                     " ${option.endpoint.direction} ${option.endpoint.type}",
                                 style = MaterialTheme.typography.labelMedium,
@@ -642,13 +748,13 @@ private fun RawEndpointDialog(
             TextButton(
                 enabled = confirmed && selected != null,
                 onClick = {
-                    val endpoint = selected ?: return@TextButton
-                    if (endpoint.endpoint.direction.equals("IN", ignoreCase = true)) {
+                    val option = selected ?: return@TextButton
+                    if (option.endpoint.direction.equals("IN", ignoreCase = true)) {
                         val length = receiveLengthText.toIntOrNull()
                         if (length == null || length !in 1..65_536) {
                             error = "Receive length must be 1..65536 bytes."
                         } else {
-                            onExecute(endpoint.endpoint, ByteArray(length))
+                            onExecute(option, ByteArray(length))
                         }
                     } else {
                         val parsed = RawTransfer.parseHexPayload(payloadText)
@@ -657,7 +763,7 @@ private fun RawEndpointDialog(
                                 if (bytes.isEmpty()) {
                                     error = "OUT payload is empty."
                                 } else {
-                                    onExecute(endpoint.endpoint, bytes)
+                                    onExecute(option, bytes)
                                 }
                             },
                             onFailure = { error = it.message ?: "Invalid hex payload." },

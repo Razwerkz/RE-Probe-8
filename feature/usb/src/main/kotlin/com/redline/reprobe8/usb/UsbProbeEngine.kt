@@ -1,6 +1,7 @@
 package com.redline.reprobe8.usb
 
 import android.content.Context
+import android.content.pm.PackageManager
 import android.hardware.usb.UsbConstants
 import android.hardware.usb.UsbDevice
 import android.hardware.usb.UsbDeviceConnection
@@ -8,11 +9,16 @@ import android.hardware.usb.UsbEndpoint
 import android.hardware.usb.UsbInterface
 import android.hardware.usb.UsbManager
 import android.hardware.usb.UsbRequest
+import android.os.Build
+import com.redline.reprobe8.plugin.DeclaredPermissions
 import java.nio.ByteBuffer
 import java.util.concurrent.TimeoutException
 import java.util.Locale
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+
+internal fun hidPermissionRequired(sdkInt: Int, permissionGranted: Boolean): Boolean =
+    sdkInt >= 37 && !permissionGranted
 
 /**
  * Permission-gated, user-initiated USB class probes. Every probe opens one
@@ -30,28 +36,21 @@ class UsbProbeEngine(private val context: Context) {
         withContext(Dispatchers.IO) {
             probe(device) { connection ->
                 val dataInterface = findInterface(device, 0x0A)
-                    ?: return@probe ProbeResult.Failure("No CDC data interface (class 0x0A) found.")
-                val (input, _) = bulkEndpoints(dataInterface)
-                    ?: return@probe ProbeResult.Failure("No bulk endpoints on the CDC data interface.")
+                    ?: findVendorSerialInterface(device)
+                    ?: return@probe ProbeResult.Failure(
+                        "No CDC data interface (class 0x0A) or supported UART bridge found.",
+                    )
+                val input = bulkInputEndpoint(dataInterface)
+                    ?: return@probe ProbeResult.Failure("No bulk IN endpoint on the CDC data interface.")
                 val communication = findInterface(device, 0x02)
                 if (!claim(connection, dataInterface)) {
                     return@probe ProbeResult.Failure("Could not claim CDC data interface.")
                 }
+                var claimedControl: UsbInterface? = null
                 try {
-                    communication?.let {
-                        try {
-                            connection.controlTransfer(
-                                0x21,
-                                0x22,
-                                0x0003,
-                                it.id,
-                                null,
-                                0,
-                                timeoutMs,
-                            )
-                        } catch (_: Exception) {
-                            // DTR/RTS setup is best-effort; some CDC bridges do not need it.
-                        }
+                    if (communication != null && claim(connection, communication)) {
+                        claimedControl = communication
+                        configureCdcLine(connection, communication, timeoutMs)
                     }
                     val buffer = ByteArray(input.maxPacketSize.coerceAtLeast(64))
                     val read = connection.bulkTransfer(input, buffer, buffer.size, timeoutMs)
@@ -71,6 +70,13 @@ class UsbProbeEngine(private val context: Context) {
                         )
                     }
                 } finally {
+                    claimedControl?.let { control ->
+                        try {
+                            connection.releaseInterface(control)
+                        } catch (_: Exception) {
+                            // The device may already be gone.
+                        }
+                    }
                     try {
                         connection.releaseInterface(dataInterface)
                     } catch (_: Exception) {
@@ -82,6 +88,13 @@ class UsbProbeEngine(private val context: Context) {
 
     suspend fun monitorHid(device: UsbDevice, timeoutMs: Int = 2_000): ProbeResult =
         withContext(Dispatchers.IO) {
+            val hidGranted = context.checkSelfPermission(DeclaredPermissions.ACCESS_HID) ==
+                PackageManager.PERMISSION_GRANTED
+            if (hidPermissionRequired(Build.VERSION.SDK_INT, hidGranted)) {
+                return@withContext ProbeResult.Failure(
+                    "Android 17 requires the ACCESS_HID permission before monitoring HID devices.",
+                )
+            }
             probe(device) { connection ->
                 val hidInterface = findInterface(device, 0x03)
                     ?: return@probe ProbeResult.Failure("No HID interface (class 0x03) found.")
@@ -142,35 +155,35 @@ class UsbProbeEngine(private val context: Context) {
                     if (inquiryCsw.second.status != 0) {
                         return@probe ProbeResult.Failure("INQUIRY failed with CSW status ${inquiryCsw.second.status}.")
                     }
-                    val inquiry = runCatching { MassStorageProtocol.parseInquiry(inquiryCsw.first) }.getOrNull()
-                    val capacityTag = (System.nanoTime() and 0x7FFFFFFF).toInt()
-                    val capacityCsw = runBotCommand(
-                        connection,
-                        input,
-                        output,
-                        MassStorageProtocol.buildReadCapacityCbw(capacityTag),
-                        expectedTag = capacityTag,
-                        dataLength = 8,
-                        timeoutMs = timeoutMs,
-                    ) ?: return@probe ProbeResult.Failure("READ CAPACITY transport failed.")
-                    if (capacityCsw.second.status != 0) {
-                        return@probe ProbeResult.Failure("READ CAPACITY failed with CSW status ${capacityCsw.second.status}.")
-                    }
-                    val capacity = runCatching { MassStorageProtocol.parseReadCapacity(capacityCsw.first) }.getOrNull()
-                    if (inquiry == null || capacity == null) {
-                        return@probe ProbeResult.Failure("Could not parse Mass Storage responses.")
+                    val inquiry = MassStorageProtocol.parseInquiryWithResidue(
+                        inquiryCsw.first,
+                        inquiryCsw.second.residue,
+                    ) ?: return@probe ProbeResult.Failure("Could not parse INQUIRY response.")
+                    val capacity = try {
+                        val capacityTag = (System.nanoTime() and 0x7FFFFFFF).toInt()
+                        val capacityCsw = runBotCommand(
+                            connection,
+                            input,
+                            output,
+                            MassStorageProtocol.buildReadCapacityCbw(capacityTag),
+                            expectedTag = capacityTag,
+                            dataLength = 8,
+                            timeoutMs = timeoutMs,
+                        )
+                        if (capacityCsw == null || capacityCsw.second.status != 0) {
+                            null
+                        } else {
+                            runCatching { MassStorageProtocol.parseReadCapacity(capacityCsw.first) }.getOrNull()
+                        }
+                    } catch (_: Exception) {
+                        null
                     }
                     ProbeResult.Success(
                         title = "MASS STORAGE READ-ONLY PROBE",
-                        lines = listOf(
-                            "Device: ${device.productName ?: device.deviceName}",
-                            "Vendor: ${inquiry.vendor}",
-                            "Product: ${inquiry.product}",
-                            "Revision: ${inquiry.revision}",
-                            "Last LBA: ${capacity.lastLba}",
-                            "Block size: ${capacity.blockSize} bytes",
-                            "Capacity: ${formatBytes(capacity.capacityBytes)}",
-                            "Read-only: only INQUIRY and READ CAPACITY were sent; no media blocks were read or written.",
+                        lines = formatMassStorageProbeLines(
+                            deviceLabel = device.productName ?: device.deviceName,
+                            inquiry = inquiry,
+                            capacity = capacity,
                         ),
                     )
                 } finally {
@@ -185,15 +198,25 @@ class UsbProbeEngine(private val context: Context) {
 
     suspend fun rawTransfer(
         device: UsbDevice,
+        configurationId: Int,
+        interfaceId: Int,
+        alternateSetting: Int,
         endpointAddress: Int,
         directionIn: Boolean,
         payload: ByteArray,
         timeoutMs: Int = 2_000,
     ): ProbeResult = withContext(Dispatchers.IO) {
         probe(device) { connection ->
-            val match = findEndpoint(device, endpointAddress)
+            val match = findEndpoint(
+                device = device,
+                configurationId = configurationId,
+                interfaceId = interfaceId,
+                alternateSetting = alternateSetting,
+                endpointAddress = endpointAddress,
+            )
                 ?: return@probe ProbeResult.Failure(
-                    "Endpoint 0x${endpointAddress.toString(16).uppercase()} was not found.",
+                    "Endpoint 0x${endpointAddress.toString(16).uppercase()} was not found on " +
+                        "configuration $configurationId interface $interfaceId alt $alternateSetting.",
                 )
             val (usbInterface, endpoint) = match
             val actualIn = endpoint.direction == UsbConstants.USB_DIR_IN
@@ -212,6 +235,17 @@ class UsbProbeEngine(private val context: Context) {
                 return@probe ProbeResult.Failure("Could not claim interface ${usbInterface.id}.")
             }
             try {
+                val selected = try {
+                    connection.setInterface(usbInterface)
+                } catch (_: Exception) {
+                    false
+                }
+                if (!selected) {
+                    return@probe ProbeResult.Failure(
+                        "Could not select alternate setting ${usbInterface.alternateSetting} " +
+                            "for interface ${usbInterface.id}.",
+                    )
+                }
                 val buffer = if (directionIn) ByteArray(payload.size.coerceIn(1, 65_536)) else payload
                 val transferred = transfer(connection, endpoint, buffer, offset = 0, length = buffer.size, timeoutMs = timeoutMs)
                 if (transferred < 0) {
@@ -284,7 +318,7 @@ class UsbProbeEngine(private val context: Context) {
         timeoutMs: Int,
     ): Pair<ByteArray, MscCsw>? {
         if (connection.bulkTransfer(output, cbw, cbw.size, timeoutMs) != cbw.size) return null
-        val data = readExactly(connection, input, dataLength, timeoutMs) ?: return null
+        val data = readDataPhase(connection, input, dataLength, timeoutMs) ?: return null
         val cswBytes = readExactly(connection, input, 13, timeoutMs) ?: return null
         val csw = runCatching {
             MassStorageProtocol.parseCsw(cswBytes, expectedTag = expectedTag)
@@ -295,6 +329,41 @@ class UsbProbeEngine(private val context: Context) {
     private fun claim(connection: UsbDeviceConnection, usbInterface: UsbInterface): Boolean =
         connection.claimInterface(usbInterface, false) ||
             connection.claimInterface(usbInterface, true)
+
+    private fun configureCdcLine(
+        connection: UsbDeviceConnection,
+        controlInterface: UsbInterface,
+        timeoutMs: Int,
+    ) {
+        // 115200 baud, 1 stop bit, no parity, 8 data bits.
+        val lineCoding = byteArrayOf(0x00, 0xC2.toByte(), 0x01, 0x00, 0x00, 0x00, 0x08)
+        try {
+            connection.controlTransfer(
+                0x21,
+                0x20,
+                0x0000,
+                controlInterface.id,
+                lineCoding,
+                lineCoding.size,
+                timeoutMs,
+            )
+        } catch (_: Exception) {
+            // Line coding setup is best-effort; some CDC bridges do not need it.
+        }
+        try {
+            connection.controlTransfer(
+                0x21,
+                0x22,
+                0x0003,
+                controlInterface.id,
+                null,
+                0,
+                timeoutMs,
+            )
+        } catch (_: Exception) {
+            // DTR/RTS setup is best-effort; some CDC bridges do not need it.
+        }
+    }
 
     private fun transfer(
         connection: UsbDeviceConnection,
@@ -308,6 +377,7 @@ class UsbProbeEngine(private val context: Context) {
             return connection.bulkTransfer(endpoint, buffer, offset, length, timeoutMs)
         }
         val request = UsbRequest()
+        var cancelBeforeClose = false
         return try {
             if (!request.initialize(connection, endpoint)) return -1
             val byteBuffer = if (endpoint.direction == UsbConstants.USB_DIR_IN) {
@@ -319,9 +389,13 @@ class UsbProbeEngine(private val context: Context) {
             val completed = try {
                 connection.requestWait(timeoutMs.toLong())
             } catch (_: TimeoutException) {
+                cancelBeforeClose = true
                 return -1
             }
-            if (completed !== request) return -1
+            if (completed !== request) {
+                cancelBeforeClose = true
+                return -1
+            }
             if (endpoint.direction == UsbConstants.USB_DIR_IN) {
                 // Android sets the IN buffer position to the number of bytes transferred.
                 val received = byteBuffer.position().coerceIn(0, length)
@@ -336,12 +410,43 @@ class UsbProbeEngine(private val context: Context) {
         } catch (_: Exception) {
             -1
         } finally {
+            if (cancelBeforeClose) {
+                val cancelResult = runCatching { request.cancel() }
+                if (cancelResult.isFailure) {
+                    // Request cancellation cleanup is best-effort.
+                }
+            }
             try {
                 request.close()
             } catch (_: Exception) {
                 // Request cleanup is best-effort.
             }
         }
+    }
+
+    private fun readDataPhase(
+        connection: UsbDeviceConnection,
+        endpoint: UsbEndpoint,
+        length: Int,
+        timeoutMs: Int,
+    ): ByteArray? {
+        if (length <= 0) return ByteArray(0)
+        val result = ByteArray(length)
+        var offset = 0
+        var attempts = 0
+        while (offset < length && attempts < 4) {
+            val chunk = ByteArray(length - offset)
+            val read = connection.bulkTransfer(endpoint, chunk, chunk.size, timeoutMs)
+            if (read < 0) return null
+            if (read == 0) break
+            val copied = minOf(read, chunk.size)
+            chunk.copyInto(result, offset, 0, copied)
+            offset += copied
+            attempts += 1
+            // A short transfer ends the data phase; the next bytes are the CSW.
+            if (copied < chunk.size) break
+        }
+        return result.copyOf(offset)
     }
 
     private fun readExactly(
@@ -364,14 +469,22 @@ class UsbProbeEngine(private val context: Context) {
         return if (offset == length) result else null
     }
 
-    private fun findEndpoint(device: UsbDevice, address: Int): Pair<UsbInterface, UsbEndpoint>? {
+    private fun findEndpoint(
+        device: UsbDevice,
+        configurationId: Int,
+        interfaceId: Int,
+        alternateSetting: Int,
+        endpointAddress: Int,
+    ): Pair<UsbInterface, UsbEndpoint>? {
         for (configurationIndex in 0 until device.configurationCount) {
             val configuration = runCatching { device.getConfiguration(configurationIndex) }.getOrNull() ?: continue
+            if (configuration.id != configurationId) continue
             for (interfaceIndex in 0 until configuration.interfaceCount) {
                 val usbInterface = runCatching { configuration.getInterface(interfaceIndex) }.getOrNull() ?: continue
+                if (usbInterface.id != interfaceId || usbInterface.alternateSetting != alternateSetting) continue
                 for (endpointIndex in 0 until usbInterface.endpointCount) {
                     val endpoint = runCatching { usbInterface.getEndpoint(endpointIndex) }.getOrNull() ?: continue
-                    if (endpoint.address == address) return usbInterface to endpoint
+                    if (endpoint.address == endpointAddress) return usbInterface to endpoint
                 }
             }
         }
@@ -384,6 +497,35 @@ class UsbProbeEngine(private val context: Context) {
             for (interfaceIndex in 0 until configuration.interfaceCount) {
                 val usbInterface = runCatching { configuration.getInterface(interfaceIndex) }.getOrNull() ?: continue
                 if (usbInterface.interfaceClass and 0xFF == classCode) return usbInterface
+            }
+        }
+        return null
+    }
+
+    private fun findVendorSerialInterface(device: UsbDevice): UsbInterface? {
+        if (!UsbClassRouter.isSerialBridgeVendor(device.vendorId)) return null
+        for (configurationIndex in 0 until device.configurationCount) {
+            val configuration = runCatching { device.getConfiguration(configurationIndex) }.getOrNull() ?: continue
+            for (interfaceIndex in 0 until configuration.interfaceCount) {
+                val usbInterface = runCatching { configuration.getInterface(interfaceIndex) }.getOrNull()
+                    ?: continue
+                if (usbInterface.interfaceClass and 0xFF == 0xFF &&
+                    bulkInputEndpoint(usbInterface) != null
+                ) {
+                    return usbInterface
+                }
+            }
+        }
+        return null
+    }
+
+    private fun bulkInputEndpoint(usbInterface: UsbInterface): UsbEndpoint? {
+        for (index in 0 until usbInterface.endpointCount) {
+            val endpoint = runCatching { usbInterface.getEndpoint(index) }.getOrNull() ?: continue
+            if (endpoint.type == UsbConstants.USB_ENDPOINT_XFER_BULK &&
+                endpoint.direction == UsbConstants.USB_DIR_IN
+            ) {
+                return endpoint
             }
         }
         return null
@@ -430,11 +572,4 @@ class UsbProbeEngine(private val context: Context) {
     )
 
     private fun ByteArray.toHex(): String = joinToString(" ") { String.format(Locale.US, "%02X", it) }
-
-    private fun formatBytes(bytes: Long): String = when {
-        bytes >= 1024L * 1024L * 1024L -> String.format(Locale.US, "%.1f GiB", bytes / (1024.0 * 1024.0 * 1024.0))
-        bytes >= 1024L * 1024L -> String.format(Locale.US, "%.1f MiB", bytes / (1024.0 * 1024.0))
-        bytes >= 1024L -> String.format(Locale.US, "%.1f KiB", bytes / 1024.0)
-        else -> "$bytes bytes"
-    }
 }

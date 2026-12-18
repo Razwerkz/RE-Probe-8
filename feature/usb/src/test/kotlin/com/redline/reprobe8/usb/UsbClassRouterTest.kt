@@ -26,6 +26,24 @@ class UsbClassRouterTest {
     }
 
     @Test
+    fun `detects vendor specific serial bridge interfaces for known UART vendors`() {
+        val serial = interfaceDescriptor(id = 1, classCode = 0xFF, endpoints = listOf(bulkIn(), bulkOut()))
+        listOf(0x1A86, 0x10C4, 0x0403, 0x067B).forEach { vendorId ->
+            val device = deviceDescriptor(listOf(serial), vendorId = vendorId)
+            assertEquals(serial, UsbClassRouter.findCdcDataInterface(device))
+        }
+        val unknownVendor = deviceDescriptor(listOf(serial), vendorId = 0x1234)
+        assertNull(UsbClassRouter.findCdcDataInterface(unknownVendor))
+
+        val noBulkIn = interfaceDescriptor(
+            id = 1,
+            classCode = 0xFF,
+            endpoints = listOf(bulkOut()),
+        )
+        assertNull(UsbClassRouter.findCdcDataInterface(deviceDescriptor(listOf(noBulkIn), vendorId = 0x1A86)))
+    }
+
+    @Test
     fun `finds bulk endpoints and interrupt input endpoint`() {
         val cdcInterface = interfaceDescriptor(
             id = 1,
@@ -57,9 +75,12 @@ class UsbClassRouterTest {
         endpoints = endpoints,
     )
 
-    private fun deviceDescriptor(interfaces: List<UsbInterfaceDescriptor>) = UsbDeviceDescriptor(
+    private fun deviceDescriptor(
+        interfaces: List<UsbInterfaceDescriptor>,
+        vendorId: Int = 0x0403,
+    ) = UsbDeviceDescriptor(
         deviceId = 1,
-        vendorId = 0x0403,
+        vendorId = vendorId,
         productId = 0x6001,
         vendorName = "FTDI",
         productName = "FT232R USB UART",
