@@ -41,6 +41,7 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
+import com.redline.reprobe8.plugin.CaptureRelay
 import com.redline.reprobe8.plugin.DeclaredPermissions
 import com.redline.reprobe8.plugin.theme.ReProbeColors
 import com.redline.reprobe8.plugin.ui.ProbeLinesDialog
@@ -98,6 +99,8 @@ fun NetworkScreen(
     var portInput by rememberSaveable { mutableStateOf("8080") }
     var urlInput by rememberSaveable { mutableStateOf("http://127.0.0.1:8080/health") }
     var allowSelfSigned by rememberSaveable { mutableStateOf(false) }
+    var sweepSubnet by rememberSaveable { mutableStateOf("192.168.1") }
+    var wolMacInput by rememberSaveable { mutableStateOf("") }
 
     Column(
         modifier = modifier
@@ -133,7 +136,7 @@ fun NetworkScreen(
         }
         Spacer(Modifier.height(8.dp))
         Text(
-            text = "All actions are user-initiated and time-bounded. HTTP/TLS probes do not follow redirects; no payloads or brute-force scans are sent.",
+            text = "All actions are user-initiated and time-bounded. HTTP/TLS probes do not follow redirects; mDNS discovery resolves addresses, port and TXT records; the /24 sweep only performs TCP connects; Wake-on-LAN sends the standard magic packet.",
             style = MaterialTheme.typography.bodySmall,
             color = ReProbeColors.TextSecondary,
         )
@@ -299,6 +302,59 @@ fun NetworkScreen(
             Text("LOCAL SNAPSHOT", style = MaterialTheme.typography.labelSmall, color = Color.White)
         }
 
+        Spacer(Modifier.height(18.dp))
+        ProbeSectionTitle("LAN /24 SWEEP", "10 S CAP · TCP CONNECT")
+        Text(
+            text = "Sweeps hosts .1–.254 on TCP ports 80, 443, 22, 445 and 8080 with bounded concurrency and a 10 second cap. No payloads are sent.",
+            style = MaterialTheme.typography.labelSmall,
+            color = ReProbeColors.TextSecondary,
+        )
+        Spacer(Modifier.height(6.dp))
+        OutlinedTextField(
+            value = sweepSubnet,
+            onValueChange = { sweepSubnet = it },
+            modifier = Modifier.fillMaxWidth(),
+            singleLine = true,
+            label = { Text("SUBNET (A.B.C OR A.B.C.0/24)", style = MaterialTheme.typography.labelSmall) },
+        )
+        Spacer(Modifier.height(7.dp))
+        Button(
+            enabled = !isProbing && LanSweep.subnetPrefix24(sweepSubnet) != null,
+            onClick = { withPermission { launchProbe { engine.sweepLan(sweepSubnet) } } },
+        ) {
+            Text("SWEEP /24", style = MaterialTheme.typography.labelSmall, color = Color.White)
+        }
+
+        Spacer(Modifier.height(18.dp))
+        ProbeSectionTitle("WAKE-ON-LAN", "MAGIC PACKET")
+        OutlinedTextField(
+            value = wolMacInput,
+            onValueChange = { wolMacInput = it },
+            modifier = Modifier.fillMaxWidth(),
+            singleLine = true,
+            label = { Text("TARGET MAC", style = MaterialTheme.typography.labelSmall) },
+        )
+        val normalizedWolMac = WakeOnLan.normalizeMac(wolMacInput)
+        if (wolMacInput.isNotBlank()) {
+            Spacer(Modifier.height(3.dp))
+            Text(
+                text = if (normalizedWolMac != null) {
+                    "Normalized $normalizedWolMac · broadcast 255.255.255.255:9"
+                } else {
+                    "Enter a valid MAC address such as AA:BB:CC:DD:EE:FF."
+                },
+                style = MaterialTheme.typography.labelSmall,
+                color = if (normalizedWolMac != null) ReProbeColors.Online else ReProbeColors.Warning,
+            )
+        }
+        Spacer(Modifier.height(7.dp))
+        Button(
+            enabled = !isProbing && normalizedWolMac != null,
+            onClick = { withPermission { launchProbe { engine.sendWakeOnLan(wolMacInput) } } },
+        ) {
+            Text("SEND WOL", style = MaterialTheme.typography.labelSmall, color = Color.White)
+        }
+
         if (isProbing) {
             Spacer(Modifier.height(10.dp))
             Text(
@@ -336,6 +392,15 @@ fun NetworkScreen(
             onSendToInference = {
                 onSendToInference(report)
                 result = null
+            },
+            onSaveToLocker = {
+                CaptureRelay.saveText(
+                    mode = "NETWORK",
+                    title = title,
+                    text = report,
+                    mimeType = "text/plain",
+                    tags = listOf("network"),
+                )
             },
         )
     }

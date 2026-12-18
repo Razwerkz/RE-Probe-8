@@ -6,6 +6,7 @@ import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
 import android.net.nsd.NsdManager
 import android.net.nsd.NsdServiceInfo
+import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import com.redline.reprobe8.plugin.DeclaredPermissions
@@ -20,6 +21,7 @@ import java.net.SocketTimeoutException
 import java.security.KeyStore
 import java.security.SecureRandom
 import java.security.cert.X509Certificate
+import java.util.Collections
 import java.util.Locale
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
@@ -38,7 +40,10 @@ import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -404,6 +409,46 @@ class NetworkProbeEngine(private val context: Context) {
         }
         val nsdManager = context.getSystemService(Context.NSD_SERVICE) as? NsdManager
             ?: return ProbeResult.Failure("Network service discovery is unavailable.")
+        val discovered = discoverMdnsServices(nsdManager, serviceType, timeoutMs)
+            .getOrElse { error ->
+                return ProbeResult.Failure(error.message ?: "mDNS discovery error.")
+            }
+        val endpoints = if (discovered.isEmpty()) {
+            emptyList()
+        } else {
+            withContext(Dispatchers.Main) {
+                coroutineScope {
+                    discovered
+                        .sortedBy { it.serviceName }
+                        .map { service ->
+                            async { resolveMdnsEndpoint(nsdManager, service) }
+                        }
+                        .awaitAll()
+                }
+            }
+        }
+        val lines = mutableListOf(
+            "Service type: $serviceType",
+            "Services found: ${endpoints.size}",
+        )
+        endpoints.forEach { endpoint ->
+            lines += formatMdnsServiceLines(endpoint)
+        }
+        if (endpoints.isEmpty()) {
+            lines += "No mDNS services responded within ${timeoutMs}ms."
+        }
+        val unresolved = endpoints.count { !it.resolved }
+        if (unresolved > 0) {
+            lines += "$unresolved service(s) could not be fully resolved; showing names only."
+        }
+        return ProbeResult.Success("MDNS DISCOVERY", lines)
+    }
+
+    private suspend fun discoverMdnsServices(
+        nsdManager: NsdManager,
+        serviceType: String,
+        timeoutMs: Long,
+    ): Result<List<NsdServiceInfo>> {
         val found = LinkedHashMap<String, NsdServiceInfo>()
         val completed = AtomicBoolean(false)
         val handler = Handler(Looper.getMainLooper())
@@ -436,7 +481,11 @@ class NetworkProbeEngine(private val context: Context) {
                         }
                         if (continuation.isActive) {
                             continuation.resume(
-                                ProbeResult.Failure("mDNS discovery failed to start (code $errorCode)."),
+                                Result.failure(
+                                    IllegalStateException(
+                                        "mDNS discovery failed to start (code $errorCode).",
+                                    ),
+                                ),
                             )
                         }
                     }
@@ -452,18 +501,8 @@ class NetworkProbeEngine(private val context: Context) {
                         // Discovery may already have stopped.
                     }
                     val services = synchronized(found) { found.values.toList() }
-                    val lines = mutableListOf(
-                        "Service type: $serviceType",
-                        "Services found: ${services.size}",
-                    )
-                    services.sortedBy { it.serviceName }.forEach { service ->
-                        lines += "${service.serviceName} · ${service.serviceType}"
-                    }
-                    if (services.isEmpty()) {
-                        lines += "No mDNS services responded within ${timeoutMs}ms."
-                    }
                     if (continuation.isActive) {
-                        continuation.resume(ProbeResult.Success("MDNS DISCOVERY", lines))
+                        continuation.resume(Result.success(services))
                     }
                 }
             }
@@ -474,7 +513,11 @@ class NetworkProbeEngine(private val context: Context) {
                 handler.removeCallbacks(finish)
                 if (completed.compareAndSet(false, true) && continuation.isActive) {
                     continuation.resume(
-                        ProbeResult.Failure("mDNS discovery error: ${error.message ?: error::class.simpleName}"),
+                        Result.failure(
+                            IllegalStateException(
+                                "mDNS discovery error: ${error.message ?: error::class.simpleName}",
+                            ),
+                        ),
                     )
                 }
                 return@suspendCancellableCoroutine
@@ -492,6 +535,244 @@ class NetworkProbeEngine(private val context: Context) {
                     }
                 }
             }
+        }
+    }
+
+    private suspend fun resolveMdnsEndpoint(
+        nsdManager: NsdManager,
+        service: NsdServiceInfo,
+    ): MdnsServiceEndpoint {
+        val resolved = if (Build.VERSION.SDK_INT >= 34) {
+            resolveMdnsServiceInfoCallback(nsdManager, service)
+        } else {
+            resolveMdnsServiceLegacy(nsdManager, service)
+        }
+        val addresses = addressesOf(resolved)
+        val port = resolved?.port ?: 0
+        val serviceName = resolved?.serviceName?.takeIf { it.isNotBlank() }
+            ?: service.serviceName
+        val serviceType = resolved?.serviceType?.takeIf { it.isNotBlank() }
+            ?: service.serviceType
+        return MdnsServiceEndpoint(
+            serviceName = serviceName,
+            serviceType = serviceType,
+            addresses = addresses,
+            port = port,
+            txt = decodeMdnsTxt(resolved?.attributes.orEmpty()),
+            resolved = resolved != null && (port > 0 || addresses.isNotEmpty()),
+        )
+    }
+
+    @Suppress("DEPRECATION")
+    private fun addressesOf(info: NsdServiceInfo?): List<String> {
+        if (info == null) return emptyList()
+        val addresses = if (Build.VERSION.SDK_INT >= 34) {
+            try {
+                info.hostAddresses.mapNotNull { address -> address?.hostAddress }
+            } catch (_: Exception) {
+                emptyList()
+            }
+        } else {
+            emptyList()
+        }
+        val fallback = if (addresses.isEmpty()) {
+            try {
+                info.host?.hostAddress?.let { listOf(it) } ?: emptyList()
+            } catch (_: Exception) {
+                emptyList()
+            }
+        } else {
+            emptyList()
+        }
+        return (addresses + fallback).distinct()
+    }
+
+    private suspend fun resolveMdnsServiceInfoCallback(
+        nsdManager: NsdManager,
+        service: NsdServiceInfo,
+        timeoutMs: Long = MDNS_RESOLVE_TIMEOUT_MS,
+    ): NsdServiceInfo? = withTimeoutOrNull(timeoutMs) {
+        suspendCancellableCoroutine { continuation ->
+            val callback = object : NsdManager.ServiceInfoCallback {
+                private fun unregisterSelf() {
+                    try {
+                        nsdManager.unregisterServiceInfoCallback(this)
+                    } catch (_: Exception) {
+                        // Callback may not be registered or already unregistered.
+                    }
+                }
+
+                override fun onServiceUpdated(serviceInfo: NsdServiceInfo) {
+                    if (!continuation.isActive) return
+                    val hasEndpoint = serviceInfo.port > 0 || addressesOf(serviceInfo).isNotEmpty()
+                    if (!hasEndpoint) return
+                    unregisterSelf()
+                    continuation.resume(serviceInfo)
+                }
+
+                override fun onServiceInfoCallbackRegistrationFailed(errorCode: Int) {
+                    if (continuation.isActive) continuation.resume(null)
+                }
+
+                override fun onServiceLost() {
+                    if (!continuation.isActive) return
+                    unregisterSelf()
+                    continuation.resume(null)
+                }
+
+                override fun onServiceInfoCallbackUnregistered() = Unit
+            }
+            try {
+                nsdManager.registerServiceInfoCallback(service, context.mainExecutor, callback)
+            } catch (_: Exception) {
+                if (continuation.isActive) continuation.resume(null)
+                return@suspendCancellableCoroutine
+            }
+            continuation.invokeOnCancellation {
+                try {
+                    nsdManager.unregisterServiceInfoCallback(callback)
+                } catch (_: Exception) {
+                    // Callback may already be unregistered.
+                }
+            }
+        }
+    }
+
+    @Suppress("DEPRECATION")
+    private suspend fun resolveMdnsServiceLegacy(
+        nsdManager: NsdManager,
+        service: NsdServiceInfo,
+        timeoutMs: Long = MDNS_RESOLVE_TIMEOUT_MS,
+    ): NsdServiceInfo? = withTimeoutOrNull(timeoutMs) {
+        suspendCancellableCoroutine { continuation ->
+            val listener = object : NsdManager.ResolveListener {
+                override fun onResolveFailed(serviceInfo: NsdServiceInfo, errorCode: Int) {
+                    if (continuation.isActive) continuation.resume(null)
+                }
+
+                override fun onServiceResolved(serviceInfo: NsdServiceInfo) {
+                    if (continuation.isActive) continuation.resume(serviceInfo)
+                }
+            }
+            try {
+                if (Build.VERSION.SDK_INT >= 33) {
+                    nsdManager.resolveService(service, context.mainExecutor, listener)
+                } else {
+                    nsdManager.resolveService(service, listener)
+                }
+            } catch (_: Exception) {
+                if (continuation.isActive) continuation.resume(null)
+            }
+        }
+    }
+
+    suspend fun sweepLan(
+        subnetText: String,
+        timeoutMs: Long = LanSweep.SWEEP_TIMEOUT_MS,
+    ): ProbeResult = withContext(Dispatchers.IO) {
+        if (!hasLocalNetworkPermission()) {
+            return@withContext ProbeResult.Failure("ACCESS_LOCAL_NETWORK permission is not granted.")
+        }
+        val prefix = LanSweep.subnetPrefix24(subnetText)
+            ?: return@withContext ProbeResult.Failure(
+                "Enter a /24 subnet like 192.168.1 or 192.168.1.0/24.",
+            )
+        val hosts = LanSweep.hostsForPrefix24(prefix)
+            ?: return@withContext ProbeResult.Failure("Invalid /24 subnet.")
+        val startedNs = System.nanoTime()
+        val capMs = timeoutMs.coerceIn(1_000L, LanSweep.SWEEP_TIMEOUT_MS)
+        val deadlineNs = startedNs + capMs * 1_000_000L
+        val open = Collections.synchronizedList(mutableListOf<Pair<String, Int>>())
+        val semaphore = Semaphore(LanSweep.MAX_CONCURRENCY)
+        withTimeoutOrNull(capMs) {
+            coroutineScope {
+                hosts.flatMap { host ->
+                    LanSweep.PORTS.map { port ->
+                        async(Dispatchers.IO) {
+                            semaphore.withPermit {
+                                val remainingNs = deadlineNs - System.nanoTime()
+                                if (remainingNs <= 0L) return@withPermit
+                                val connectTimeout = ((remainingNs / 1_000_000L)
+                                    .coerceAtMost(LanSweep.CONNECT_TIMEOUT_MS.toLong()))
+                                    .toInt()
+                                    .coerceAtLeast(1)
+                                if (checkTcpEndpoint(host, port, connectTimeout)) {
+                                    open.add(host to port)
+                                }
+                            }
+                        }
+                    }
+                }.awaitAll()
+            }
+        }
+        val elapsedMs = (System.nanoTime() - startedNs) / 1_000_000L
+        val sorted = synchronized(open) { open.toList() }.sortedWith(
+            compareBy<Pair<String, Int>> { endpoint ->
+                endpoint.first.substringAfterLast('.').toIntOrNull() ?: 0
+            }.thenBy { it.second },
+        )
+        val lines = mutableListOf(
+            "Subnet: $prefix.0/24",
+            "Hosts swept: ${hosts.size}",
+            "Ports checked: ${LanSweep.PORTS.joinToString(", ")}",
+            "Cap: ${capMs} ms · elapsed: $elapsedMs ms" +
+                if (elapsedMs >= capMs) " (cap reached)" else "",
+            "Open endpoints: ${sorted.size}",
+        )
+        sorted.forEach { (host, port) -> lines += "  $host:$port" }
+        lines += "TCP connect checks only; no payloads were sent."
+        ProbeResult.Success("LAN /24 SWEEP", lines)
+    }
+
+    private fun checkTcpEndpoint(host: String, port: Int, timeoutMs: Int): Boolean =
+        try {
+            Socket().use { socket ->
+                socket.connect(InetSocketAddress(host, port), timeoutMs)
+                true
+            }
+        } catch (_: Exception) {
+            false
+        }
+
+    suspend fun sendWakeOnLan(
+        macText: String,
+        broadcastAddress: String = "255.255.255.255",
+        port: Int = 9,
+    ): ProbeResult = withContext(Dispatchers.IO) {
+        if (!hasLocalNetworkPermission()) {
+            return@withContext ProbeResult.Failure("ACCESS_LOCAL_NETWORK permission is not granted.")
+        }
+        val packet = WakeOnLan.buildMagicPacket(macText)
+            ?: return@withContext ProbeResult.Failure(
+                "Enter a valid MAC address (AA:BB:CC:DD:EE:FF).",
+            )
+        if (port !in 1..65535) {
+            return@withContext ProbeResult.Failure("WoL port must be 1..65535.")
+        }
+        val normalized = WakeOnLan.normalizeMac(macText) ?: macText
+        val target = try {
+            InetAddress.getByName(broadcastAddress.trim())
+        } catch (error: Exception) {
+            return@withContext ProbeResult.Failure(
+                "Invalid broadcast address: ${error.message ?: error::class.simpleName}",
+            )
+        }
+        try {
+            DatagramSocket().use { socket ->
+                socket.broadcast = true
+                socket.send(DatagramPacket(packet, packet.size, target, port))
+            }
+            ProbeResult.Success(
+                "WAKE-ON-LAN",
+                listOf(
+                    "Target MAC: $normalized",
+                    "Broadcast: ${target.hostAddress}:$port",
+                    "Packet: ${packet.size} bytes (6x 0xFF + 16x MAC)",
+                    "Sent: OK",
+                ),
+            )
+        } catch (error: Exception) {
+            ProbeResult.Failure("Wake-on-LAN send failed: ${error.message ?: error::class.simpleName}")
         }
     }
 
@@ -557,4 +838,8 @@ class NetworkProbeEngine(private val context: Context) {
                 }
             }
         }
+
+    private companion object {
+        const val MDNS_RESOLVE_TIMEOUT_MS = 1_500L
+    }
 }

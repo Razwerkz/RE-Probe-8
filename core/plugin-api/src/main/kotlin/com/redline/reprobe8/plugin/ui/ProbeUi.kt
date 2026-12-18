@@ -84,6 +84,7 @@ fun ProbeLinesDialog(
     lines: List<String>,
     onDismiss: () -> Unit,
     onSendToInference: (() -> Unit)? = null,
+    onSaveToLocker: (() -> Unit)? = null,
 ) {
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -111,6 +112,15 @@ fun ProbeLinesDialog(
         },
         confirmButton = {
             Row {
+                if (onSaveToLocker != null) {
+                    TextButton(onClick = onSaveToLocker) {
+                        Text(
+                            "SAVE TO LOCKER",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = ReProbeColors.Warning,
+                        )
+                    }
+                }
                 if (onSendToInference != null) {
                     TextButton(onClick = onSendToInference) {
                         Text(

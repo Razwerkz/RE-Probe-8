@@ -6,6 +6,7 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -42,6 +43,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
+import com.redline.reprobe8.plugin.CaptureRelay
 import com.redline.reprobe8.plugin.DeclaredPermissions
 import com.redline.reprobe8.plugin.theme.ReProbeColors
 import com.redline.reprobe8.plugin.ui.ProbeLinesDialog
@@ -97,8 +99,10 @@ fun BluetoothScreen(
     var nowMs by remember { mutableLongStateOf(SystemClock.elapsedRealtime()) }
     var isScanning by remember { mutableStateOf(false) }
     var isExploring by remember { mutableStateOf(false) }
+    var isReadingValues by remember { mutableStateOf(false) }
     var scanOutcome by remember { mutableStateOf<BleScanOutcome?>(null) }
     var gattOutcome by remember { mutableStateOf<BleGattOutcome?>(null) }
+    var notifyDevice by remember { mutableStateOf<BleScanDevice?>(null) }
 
     LaunchedEffect(Unit) {
         while (true) {
@@ -137,11 +141,11 @@ fun BluetoothScreen(
         Spacer(Modifier.height(10.dp))
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             ProbeStatusPill("4 SCANS / 30s THROTTLE", ReProbeColors.Crimson)
-            ProbeStatusPill("READ-ONLY GATT", ReProbeColors.Online)
+            ProbeStatusPill("OPT-IN GATT READS / NOTIFY", ReProbeColors.Online)
         }
         Spacer(Modifier.height(8.dp))
         Text(
-            text = "Scanning is manual and bounded to 5 seconds. GATT exploration lists services, characteristics and descriptors only; no writes, reads or notifications are issued.",
+            text = "Scanning is manual and bounded to 5 seconds. GATT exploration lists structure only. READ VALUES reads PROPERTY_READ characteristics sequentially only when requested. NOTIFY VIEWER writes CCCD 0x2902 only when you explicitly subscribe, streams timestamped decoded updates, and unsubscribes on close.",
             style = MaterialTheme.typography.bodySmall,
             color = ReProbeColors.TextSecondary,
         )
@@ -163,10 +167,10 @@ fun BluetoothScreen(
         Spacer(Modifier.height(16.dp))
         Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
             Button(
-                enabled = !isScanning && !isExploring,
+                enabled = !isScanning && !isExploring && !isReadingValues,
                 onClick = {
                     withPermissions {
-                        if (!isScanning && !isExploring) {
+                        if (!isScanning && !isExploring && !isReadingValues) {
                             isScanning = true
                             scanOutcome = null
                             scope.launch {
@@ -200,10 +204,14 @@ fun BluetoothScreen(
             )
         }
 
-        if (isExploring) {
+        if (isExploring || isReadingValues) {
             Spacer(Modifier.height(6.dp))
             Text(
-                text = "GATT DISCOVERY IN PROGRESS…",
+                text = if (isReadingValues) {
+                    "READING GATT VALUES…"
+                } else {
+                    "GATT DISCOVERY IN PROGRESS…"
+                },
                 style = MaterialTheme.typography.labelSmall,
                 color = ReProbeColors.Warning,
             )
@@ -282,14 +290,35 @@ fun BluetoothScreen(
                     result.devices.forEach { device ->
                         BleDeviceCard(
                             device = device,
-                            enabled = !isScanning && !isExploring,
+                            enabled = !isScanning && !isExploring && !isReadingValues,
                             onExploreGatt = {
                                 withPermissions {
-                                    isExploring = true
-                                    gattOutcome = null
-                                    scope.launch {
-                                        gattOutcome = engine.exploreGatt(device.address)
-                                        isExploring = false
+                                    if (!isExploring && !isReadingValues) {
+                                        isExploring = true
+                                        gattOutcome = null
+                                        scope.launch {
+                                            gattOutcome = engine.exploreGatt(device.address)
+                                            isExploring = false
+                                        }
+                                    }
+                                }
+                            },
+                            onReadValues = {
+                                withPermissions {
+                                    if (!isExploring && !isReadingValues) {
+                                        isReadingValues = true
+                                        gattOutcome = null
+                                        scope.launch {
+                                            gattOutcome = engine.readGattValues(device.address)
+                                            isReadingValues = false
+                                        }
+                                    }
+                                }
+                            },
+                            onOpenNotify = {
+                                withPermissions {
+                                    if (!isExploring && !isReadingValues) {
+                                        notifyDevice = device
                                     }
                                 }
                             },
@@ -329,6 +358,27 @@ fun BluetoothScreen(
                 onSendToInference(report)
                 gattOutcome = null
             },
+            onSaveToLocker = {
+                CaptureRelay.saveText(
+                    mode = "BLUETOOTH",
+                    title = title,
+                    text = report,
+                    mimeType = "text/plain",
+                    tags = listOf("bluetooth", "gatt"),
+                )
+            },
+        )
+    }
+
+    notifyDevice?.let { device ->
+        BleNotifyDialog(
+            device = device,
+            engine = engine,
+            onDismiss = { notifyDevice = null },
+            onSendToInference = { report ->
+                onSendToInference(report)
+                notifyDevice = null
+            },
         )
     }
 }
@@ -338,6 +388,8 @@ private fun BleDeviceCard(
     device: BleScanDevice,
     enabled: Boolean,
     onExploreGatt: () -> Unit,
+    onReadValues: () -> Unit,
+    onOpenNotify: () -> Unit,
 ) {
     Surface(
         modifier = Modifier.fillMaxWidth(),
@@ -392,12 +444,33 @@ private fun BleDeviceCard(
                 )
             }
             Spacer(Modifier.height(4.dp))
-            TextButton(onClick = onExploreGatt, enabled = enabled) {
-                Text(
-                    text = "EXPLORE GATT",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = ReProbeColors.Crimson,
-                )
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(2.dp),
+            ) {
+                TextButton(onClick = onExploreGatt, enabled = enabled) {
+                    Text(
+                        text = "EXPLORE GATT",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = ReProbeColors.Crimson,
+                    )
+                }
+                TextButton(onClick = onReadValues, enabled = enabled) {
+                    Text(
+                        text = "READ VALUES",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = ReProbeColors.Warning,
+                    )
+                }
+                TextButton(onClick = onOpenNotify, enabled = enabled) {
+                    Text(
+                        text = "NOTIFY VIEWER",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = ReProbeColors.Warning,
+                    )
+                }
             }
         }
     }
