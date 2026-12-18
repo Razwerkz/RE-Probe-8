@@ -28,6 +28,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -42,6 +43,8 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.redline.reprobe8.plugin.ReInputRelay
 import com.redline.reprobe8.plugin.theme.ReProbeColors
 import com.redline.reprobe8.plugin.ui.ProbeChoiceChip
 import com.redline.reprobe8.plugin.ui.ProbeSectionTitle
@@ -77,6 +80,33 @@ fun ReScreen(
     var error by remember { mutableStateOf<String?>(null) }
     var isReading by remember { mutableStateOf(false) }
     var tab by rememberSaveable { mutableStateOf("HEX") }
+
+    val pendingReInput by ReInputRelay.pending.collectAsStateWithLifecycle()
+    LaunchedEffect(pendingReInput) {
+        val pending = pendingReInput ?: return@LaunchedEffect
+        ReInputRelay.consume()
+        fileName = pending.name
+        isReading = true
+        error = null
+        analysis = null
+        truncated = false
+        try {
+            val (loadedAnalysis, wasTruncated) = withContext(Dispatchers.IO) {
+                val wasTruncated = pending.bytes.size > MAX_FILE_BYTES
+                val bytes = if (wasTruncated) pending.bytes.copyOf(MAX_FILE_BYTES) else pending.bytes
+                ReEngine.analyze(bytes) to wasTruncated
+            }
+            analysis = loadedAnalysis
+            truncated = wasTruncated
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (failure: Throwable) {
+            error = "READ FAILED // ${failure.message ?: failure::class.simpleName}"
+            analysis = null
+        } finally {
+            isReading = false
+        }
+    }
 
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) {

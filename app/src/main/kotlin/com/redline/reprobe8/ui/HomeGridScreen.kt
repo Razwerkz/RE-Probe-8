@@ -10,6 +10,7 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -31,6 +32,10 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
@@ -58,6 +63,7 @@ fun HomeGridScreen(
     isUnfolded: Boolean,
     onOpenSettings: () -> Unit,
     onPluginClick: (ProbeMode) -> Unit,
+    onOpenLocker: () -> Unit = {},
 ) {
     Column(
         modifier = Modifier
@@ -73,6 +79,7 @@ fun HomeGridScreen(
             isUnfolded = isUnfolded,
             activeCount = plugins.size,
             onOpenSettings = onOpenSettings,
+            onOpenLocker = onOpenLocker,
         )
 
         LazyVerticalGrid(
@@ -106,6 +113,7 @@ private fun TelemetryTopStrip(
     isUnfolded: Boolean,
     activeCount: Int,
     onOpenSettings: () -> Unit,
+    onOpenLocker: () -> Unit,
 ) {
     Surface(
         modifier = Modifier.fillMaxWidth(),
@@ -130,6 +138,18 @@ private fun TelemetryTopStrip(
                 Spacer(Modifier.weight(1f))
                 SafetyBadge(safetyMode = safetyMode)
                 Spacer(Modifier.width(8.dp))
+                OutlinedButton(
+                    onClick = onOpenLocker,
+                    border = BorderStroke(1.dp, ReProbeColors.Border),
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                ) {
+                    Text(
+                        text = "LOCKER",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = ReProbeColors.TextPrimary,
+                    )
+                }
+                Spacer(Modifier.width(6.dp))
                 OutlinedButton(
                     onClick = onOpenSettings,
                     border = BorderStroke(1.dp, ReProbeColors.Border),
@@ -343,8 +363,14 @@ fun ModeDetailScreen(
     isUnfolded: Boolean,
     onBack: () -> Unit,
     onSendToInference: (String) -> Unit,
+    onOpenLocker: () -> Unit = {},
+    onSendToDockedInference: (String) -> Unit = onSendToInference,
+    dockedInferenceContent: (@Composable () -> Unit)? = null,
 ) {
     BackHandler(onBack = onBack)
+    val canDock = isUnfolded && dockedInferenceContent != null
+    var dockInference by rememberSaveable(plugin.mode.name) { mutableStateOf(canDock) }
+    val showDocked = canDock && dockInference
     Column(
         modifier = Modifier
             .fillMaxSize()
@@ -386,10 +412,43 @@ fun ModeDetailScreen(
                         )
                     }
                 }
+                if (canDock) {
+                    TextButton(onClick = { dockInference = !dockInference }) {
+                        Text(
+                            text = if (dockInference) "HIDE INFERENCE" else "DOCK INFERENCE",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = ReProbeColors.Crimson,
+                        )
+                    }
+                }
+                TextButton(onClick = onOpenLocker) {
+                    Text(
+                        text = "LOCKER",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = ReProbeColors.TextPrimary,
+                    )
+                }
             }
         }
-        Box(modifier = Modifier.fillMaxSize()) {
-            plugin.Content(onSendToInference)
+        if (showDocked) {
+            Row(modifier = Modifier.fillMaxSize()) {
+                Box(modifier = Modifier.weight(0.55f).fillMaxHeight()) {
+                    plugin.Content(onSendToDockedInference)
+                }
+                Box(
+                    modifier = Modifier
+                        .width(1.dp)
+                        .fillMaxHeight()
+                        .background(ReProbeColors.Border),
+                )
+                Box(modifier = Modifier.weight(0.45f).fillMaxHeight()) {
+                    dockedInferenceContent.invoke()
+                }
+            }
+        } else {
+            Box(modifier = Modifier.fillMaxSize()) {
+                plugin.Content(onSendToInference)
+            }
         }
     }
 }

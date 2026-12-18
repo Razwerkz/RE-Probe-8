@@ -30,6 +30,7 @@ import com.redline.reprobe8.camera.CameraPlugin
 import com.redline.reprobe8.data.SettingsRepository
 import com.redline.reprobe8.data.TetherController
 import com.redline.reprobe8.data.toggleTetherOnIo
+import com.redline.reprobe8.diagnostics.CaptureLockerStore
 import com.redline.reprobe8.hacking.HackingPlugin
 import com.redline.reprobe8.inference.InferencePlugin
 import com.redline.reprobe8.inference.InferencePromptRelay
@@ -42,18 +43,23 @@ import com.redline.reprobe8.llm.LlmProviderMode
 import com.redline.reprobe8.llm.ServerStatus
 import com.redline.reprobe8.llm.selectProviders
 import com.redline.reprobe8.network.NetworkPlugin
+import com.redline.reprobe8.plugin.CaptureLockerController
+import com.redline.reprobe8.plugin.CaptureRelay
 import com.redline.reprobe8.plugin.ProbeMode
+import com.redline.reprobe8.plugin.captureInferencePrompt
 import com.redline.reprobe8.re.RePlugin
 import com.redline.reprobe8.selfdiag.HostTelemetryCollector
 import com.redline.reprobe8.selfdiag.SelfDiagPlugin
 import com.redline.reprobe8.selfdiag.buildSelfDiagReport
 import com.redline.reprobe8.safetyModeFor
 import com.redline.reprobe8.tether.TetherServer
+import com.redline.reprobe8.ui.CaptureLockerSheet
 import com.redline.reprobe8.ui.HomeGridScreen
 import com.redline.reprobe8.ui.ModeDetailScreen
 import com.redline.reprobe8.ui.SettingsSheet
 import com.redline.reprobe8.ui.theme.ReProbeTheme
 import com.redline.reprobe8.usb.UsbPlugin
+import java.io.File
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.isActive
@@ -156,23 +162,32 @@ fun ReProbeApp(isUnfolded: Boolean) {
 
     var selectedModeName by rememberSaveable { mutableStateOf<String?>(null) }
     val showSettingsState = rememberSaveable { mutableStateOf(false) }
+    val showCaptureLockerState = rememberSaveable { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
+    val captureLockerController = remember(context) {
+        CaptureLockerController(
+            CaptureLockerStore(File(context.filesDir, "capture_locker")),
+        ).also { CaptureRelay.install(it) }
+    }
 
+    val inferencePlugin = remember {
+        InferencePlugin(
+            client = inferenceClient,
+            serverStatusFlow = sharedServerStatus,
+            providerInfoFlow = sharedProviderInfo,
+            baseUrlFlow = sharedBaseUrl,
+            onOpenSettings = { showSettingsState.value = true },
+            onRetryConnection = {
+                scope.launch {
+                    sharedServerStatus.value = inferenceClient.checkHealth()
+                    nanoManager.refresh()
+                }
+            },
+        )
+    }
     val plugins = remember {
         defaultPlugins(
-            inferencePlugin = InferencePlugin(
-                client = inferenceClient,
-                serverStatusFlow = sharedServerStatus,
-                providerInfoFlow = sharedProviderInfo,
-                baseUrlFlow = sharedBaseUrl,
-                onOpenSettings = { showSettingsState.value = true },
-                onRetryConnection = {
-                    scope.launch {
-                        sharedServerStatus.value = inferenceClient.checkHealth()
-                        nanoManager.refresh()
-                    }
-                },
-            ),
+            inferencePlugin = inferencePlugin,
             selfDiagPlugin = SelfDiagPlugin(llmBaseUrlFlow = sharedBaseUrl),
             usbPlugin = UsbPlugin(),
             hackingPlugin = HackingPlugin(hackingClient),
@@ -214,14 +229,50 @@ fun ReProbeApp(isUnfolded: Boolean) {
                 showSettingsState.value = true
             },
             onPluginClick = { mode -> selectedModeName = mode.name },
+            onOpenLocker = { showCaptureLockerState.value = true },
         )
 
-        else -> ModeDetailScreen(
-            plugin = plugin,
-            isUnfolded = isUnfolded,
-            onBack = { selectedModeName = null },
-            onSendToInference = { prompt ->
-                InferencePromptRelay.submit(prompt, inferenceSourceLabel(plugin.mode))
+        else -> {
+            val dockedInferenceContent: (@Composable () -> Unit)? =
+                if (isUnfolded && plugin.mode != ProbeMode.INFERENCE) {
+                    { inferencePlugin.Content(onSendToInference = {}) }
+                } else {
+                    null
+                }
+            ModeDetailScreen(
+                plugin = plugin,
+                isUnfolded = isUnfolded,
+                onBack = { selectedModeName = null },
+                onOpenLocker = { showCaptureLockerState.value = true },
+                onSendToInference = { prompt ->
+                    InferencePromptRelay.submit(prompt, inferenceSourceLabel(plugin.mode))
+                    selectedModeName = ProbeMode.INFERENCE.name
+                },
+                onSendToDockedInference = { prompt ->
+                    InferencePromptRelay.submit(prompt, inferenceSourceLabel(plugin.mode))
+                },
+                dockedInferenceContent = dockedInferenceContent,
+            )
+        }
+    }
+
+    if (showCaptureLockerState.value) {
+        CaptureLockerSheet(
+            controller = captureLockerController,
+            onDismiss = { showCaptureLockerState.value = false },
+            onOpenInRe = { record ->
+                if (captureLockerController.openInRe(record)) {
+                    showCaptureLockerState.value = false
+                    selectedModeName = ProbeMode.RE.name
+                }
+            },
+            onSendToInference = { record ->
+                val bytes = captureLockerController.payloadBytes(record)
+                showCaptureLockerState.value = false
+                InferencePromptRelay.submit(
+                    captureInferencePrompt(record, bytes),
+                    "Capture locker",
+                )
                 selectedModeName = ProbeMode.INFERENCE.name
             },
         )
