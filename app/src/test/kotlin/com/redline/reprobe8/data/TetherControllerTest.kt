@@ -3,6 +3,9 @@ package com.redline.reprobe8.data
 import com.redline.reprobe8.tether.TetherServer
 import java.net.InetAddress
 import java.net.ServerSocket
+import kotlin.coroutines.CoroutineContext
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
@@ -44,6 +47,30 @@ class TetherControllerTest {
             server.stop()
         } finally {
             blocker.close()
+        }
+    }
+
+    @Test
+    fun `toggle off main thread dispatches onto the provided dispatcher`() = runBlocking {
+        val server = TetherServer(port = 0, snapshotProvider = { "{}" })
+        val controller = TetherController(server)
+        val dispatcher = CountingDispatcher()
+        try {
+            val state = toggleTetherOnIo(controller, dispatcher)
+            assertTrue("toggle must be dispatched through the supplied IO dispatcher", dispatcher.dispatched)
+            assertTrue(state.running)
+            assertTrue(server.isRunning)
+        } finally {
+            server.stop()
+        }
+    }
+
+    private class CountingDispatcher : CoroutineDispatcher() {
+        var dispatched = false
+
+        override fun dispatch(context: CoroutineContext, block: Runnable) {
+            dispatched = true
+            block.run()
         }
     }
 }

@@ -29,21 +29,18 @@ import com.redline.reprobe8.bluetooth.BluetoothPlugin
 import com.redline.reprobe8.camera.CameraPlugin
 import com.redline.reprobe8.data.SettingsRepository
 import com.redline.reprobe8.data.TetherController
+import com.redline.reprobe8.data.toggleTetherOnIo
 import com.redline.reprobe8.hacking.HackingPlugin
 import com.redline.reprobe8.inference.InferencePlugin
 import com.redline.reprobe8.inference.InferencePromptRelay
 import com.redline.reprobe8.llm.AutoFallbackLlmClient
 import com.redline.reprobe8.llm.DEFAULT_LLM_BASE_URL
 import com.redline.reprobe8.llm.DelegatingLlmClient
-import com.redline.reprobe8.llm.LlmClient
 import com.redline.reprobe8.llm.LlmClientApi
 import com.redline.reprobe8.llm.LlmProviderKind
 import com.redline.reprobe8.llm.LlmProviderMode
 import com.redline.reprobe8.llm.ServerStatus
 import com.redline.reprobe8.llm.selectProviders
-import com.redline.reprobe8.nano.MlKitNanoBackend
-import com.redline.reprobe8.nano.NanoLlmClient
-import com.redline.reprobe8.nano.NanoModelManager
 import com.redline.reprobe8.network.NetworkPlugin
 import com.redline.reprobe8.plugin.ProbeMode
 import com.redline.reprobe8.re.RePlugin
@@ -93,20 +90,15 @@ fun ReProbeApp(isUnfolded: Boolean) {
         initialValue = LlmProviderMode.AUTO,
     )
 
-    val localLlmClient = remember(llmBaseUrl) { LlmClient(llmBaseUrl) }
-    DisposableEffect(localLlmClient) {
-        onDispose { localLlmClient.close() }
-    }
-
-    val nanoBackend = remember { MlKitNanoBackend() }
-    val nanoManager = remember(nanoBackend) { NanoModelManager(nanoBackend) }
-    val nanoClient = remember(nanoBackend, nanoManager) { NanoLlmClient(nanoBackend, nanoManager) }
+    // Retained across Activity recreation so USB HID attach/config changes
+    // never close clients underneath a retained InferenceViewModel.
+    val retainedClients: RetainedLlmClients = viewModel()
+    val localLlmClient = retainedClients.localClient(llmBaseUrl)
+    val nanoManager = retainedClients.nanoManager()
+    val nanoClient = retainedClients.nanoClient()
     val nanoState by nanoManager.state.collectAsStateWithLifecycle(
         initialValue = nanoManager.state.value,
     )
-    DisposableEffect(nanoManager) {
-        onDispose { nanoManager.close() }
-    }
     val lifecycleOwner = LocalLifecycleOwner.current
     LaunchedEffect(nanoManager, lifecycleOwner) {
         lifecycleOwner.lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
@@ -140,7 +132,6 @@ fun ReProbeApp(isUnfolded: Boolean) {
 
     // Stable holders retained across Activity recreation so a retained
     // InferenceViewModel never stays bound to closed composition-scoped clients.
-    val retainedClients: RetainedLlmClients = viewModel()
     val inferenceClient = retainedClients.inferenceClient(currentInferenceClient)
     val hackingClient = retainedClients.hackingClient(currentHackingClient)
     SideEffect {
@@ -261,7 +252,9 @@ fun ReProbeApp(isUnfolded: Boolean) {
                 showSettingsState.value = false
             },
             onToggleTethering = {
-                tetherState = tetherController.toggle()
+                scope.launch {
+                    tetherState = toggleTetherOnIo(tetherController)
+                }
             },
         )
     }

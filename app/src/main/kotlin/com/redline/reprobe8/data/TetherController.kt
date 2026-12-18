@@ -1,6 +1,14 @@
 package com.redline.reprobe8.data
 
 import com.redline.reprobe8.tether.TetherServer
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+
+suspend fun toggleTetherOnIo(
+    controller: TetherController,
+    dispatcher: CoroutineDispatcher = Dispatchers.IO,
+): TetherController.State = withContext(dispatcher) { controller.toggle() }
 
 class TetherController(private val server: TetherServer) {
     data class State(
