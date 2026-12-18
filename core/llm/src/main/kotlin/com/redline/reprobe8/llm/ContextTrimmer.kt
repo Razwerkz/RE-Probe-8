@@ -130,43 +130,95 @@ object ContextTrimmer {
             return TrimPlan(systemMessages, systemIndices.toSet(), allIndices - systemIndices.toSet())
         }
 
-        // Fit remaining groups newest-first, keeping pinned groups intact even
-        // when they push the estimate over budget.
+        // Fit remaining groups newest-first. Pinned groups are protected from
+        // whole-group removal above, but they still have to fit the model's
+        // hard context budget. Oversized groups drop oldest atomic
+        // tool-call/tool-reply sub-groups and truncate content cleanly while
+        // keeping the user turn.
         val fitted = mutableListOf<IndexedMessage>()
         for (groupIndex in keptGroupIndices.asReversed()) {
             val groupMessages = groups[groupIndex].messages
-            val groupTokens = estimateTokens(groupMessages.map { it.message })
-            val pinned = groupIndex in pinnedGroupIndices
-            when {
-                pinned -> {
-                    fitted.addAll(0, groupMessages)
-                    budgetLeft -= groupTokens
-                }
-
-                groupTokens <= budgetLeft -> {
-                    fitted.addAll(0, groupMessages)
-                    budgetLeft -= groupTokens
-                }
-
-                groupMessages.size == 1 -> {
-                    val indexed = groupMessages[0]
-                    val message = indexed.message
-                    val maxContentTokens = budgetLeft - estimateMessageTokensWithoutContent(message)
-                    if (maxContentTokens > 0) {
-                        val allowedChars = maxContentTokens * CHARS_PER_TOKEN
-                        val truncated = message.copy(content = message.content.take(allowedChars))
-                        val fittedMessage = IndexedMessage(indexed.index, truncated)
-                        fitted.add(0, fittedMessage)
-                        budgetLeft -= estimateMessageTokens(truncated)
-                    }
-                }
-
-                else -> Unit
+            val fittedGroup = fitGroupIntoBudget(groupMessages, budgetLeft)
+            if (fittedGroup.isNotEmpty()) {
+                fitted.addAll(0, fittedGroup)
+                budgetLeft -= estimateTokens(fittedGroup.map { it.message })
             }
         }
 
         val included = systemIndices.toSet() + fitted.map { it.index }
         val result = systemMessages + fitted.map { it.message }
         return TrimPlan(result, included, allIndices - included)
+    }
+
+    private fun fitGroupIntoBudget(
+        group: List<IndexedMessage>,
+        budgetLeft: Int,
+    ): List<IndexedMessage> {
+        if (group.isEmpty() || budgetLeft <= 0) return emptyList()
+        if (estimateTokens(group.map { it.message }) <= budgetLeft) return group
+
+        val mandatoryUser = group.first().takeIf { it.message.role == ChatMessage.ROLE_USER }
+        val chunks = mutableListOf<List<IndexedMessage>>()
+        var index = if (mandatoryUser != null) 1 else 0
+        while (index < group.size) {
+            val indexed = group[index]
+            if (
+                indexed.message.role == ChatMessage.ROLE_ASSISTANT &&
+                indexed.message.toolCalls.isNotEmpty()
+            ) {
+                val chunk = mutableListOf(indexed)
+                index++
+                while (index < group.size && group[index].message.role == ChatMessage.ROLE_TOOL) {
+                    chunk += group[index]
+                    index++
+                }
+                chunks += chunk
+            } else {
+                chunks += listOf(indexed)
+                index++
+            }
+        }
+
+        fun compose(): List<IndexedMessage> =
+            listOfNotNull(mandatoryUser) + chunks.flatten()
+
+        var remaining = compose()
+        while (estimateTokens(remaining.map { it.message }) > budgetLeft) {
+            val oldestToolChunk = chunks.indexOfFirst { chunk ->
+                chunk.any { it.message.role == ChatMessage.ROLE_TOOL || it.message.toolCalls.isNotEmpty() }
+            }
+            if (oldestToolChunk < 0) break
+            chunks.removeAt(oldestToolChunk)
+            remaining = compose()
+        }
+        if (estimateTokens(remaining.map { it.message }) <= budgetLeft) return remaining
+
+        // If structural overhead alone does not fit, drop oldest non-user
+        // messages first while preserving the user turn when possible.
+        val messages = remaining.toMutableList()
+        while (messages.sumOf { estimateMessageTokensWithoutContent(it.message) } > budgetLeft) {
+            val removableIndex = messages.indexOfFirst { it.message.role != ChatMessage.ROLE_USER }
+            if (removableIndex < 0) return emptyList()
+            messages.removeAt(removableIndex)
+        }
+        if (messages.isEmpty()) return emptyList()
+
+        val overhead = messages.sumOf { estimateMessageTokensWithoutContent(it.message) }
+        var contentBudget = budgetLeft - overhead
+        return messages.map { indexed ->
+            val message = indexed.message
+            val contentTokens = estimateTokens(message.content)
+            val allowedTokens = minOf(contentTokens, contentBudget)
+            val truncatedContent = truncateContent(message.content, allowedTokens * CHARS_PER_TOKEN)
+            contentBudget -= estimateTokens(truncatedContent)
+            IndexedMessage(indexed.index, message.copy(content = truncatedContent))
+        }
+    }
+
+    private fun truncateContent(content: String, maxChars: Int): String {
+        if (content.length <= maxChars) return content
+        if (maxChars <= 0) return ""
+        val end = if (Character.isHighSurrogate(content[maxChars - 1])) maxChars - 1 else maxChars
+        return content.substring(0, end.coerceAtLeast(0))
     }
 }

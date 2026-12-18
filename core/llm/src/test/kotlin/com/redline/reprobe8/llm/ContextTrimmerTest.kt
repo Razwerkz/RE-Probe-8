@@ -156,6 +156,97 @@ class ContextTrimmerTest {
     }
 
     @Test
+    fun `oversized multi-message turn group keeps user turn and drops oldest tool subgroup`() {
+        val system = ChatMessage.system("sys")
+        val callOld = ChatMessage.assistantToolCalls(
+            listOf(LlmToolCall("c1", function = LlmFunctionCall("probe", "{}"))),
+        )
+        val toolOld = ChatMessage.tool("c1", "old:" + "o".repeat(3996))
+        val callNew = ChatMessage.assistantToolCalls(
+            listOf(LlmToolCall("c2", function = LlmFunctionCall("probe", "{}"))),
+        )
+        val toolNew = ChatMessage.tool("c2", "new:" + "n".repeat(396))
+        val history = listOf(
+            system,
+            ChatMessage.user("u:" + "a".repeat(1998)),
+            callOld,
+            toolOld,
+            callNew,
+            toolNew,
+            ChatMessage.assistant("final"),
+        )
+        val budget = 800
+
+        val plan = ContextTrimmer.trimWithPlan(
+            history,
+            "gemma-4-E4B-it-Q4_0",
+            budgetTokens = budget,
+        )
+
+        assertEquals(system, plan.messages.first())
+        val firstNonSystem = plan.messages.firstOrNull { it.role != ChatMessage.ROLE_SYSTEM }
+        assertEquals(ChatMessage.ROLE_USER, firstNonSystem?.role)
+        assertTrue(firstNonSystem!!.content.startsWith("u:"))
+        assertTrue("oldest tool subgroup should be dropped", plan.trimmedIndices.containsAll(listOf(2, 3)))
+        assertTrue("newer tool subgroup should remain", 4 in plan.includedIndices && 5 in plan.includedIndices)
+        assertTrue(plan.messages.none { it.toolCallId == "c1" })
+        assertTrue(plan.messages.any { it.toolCallId == "c2" })
+        assertTrue(ContextTrimmer.estimateTokens(plan.messages) <= budget)
+        assertEquals(history.indices.toSet(), plan.includedIndices + plan.trimmedIndices)
+        assertTrue(plan.includedIndices.intersect(plan.trimmedIndices).isEmpty())
+    }
+
+    @Test
+    fun `oversized multi-message group truncates content while keeping the user turn`() {
+        val system = ChatMessage.system("sys")
+        val history = listOf(
+            system,
+            ChatMessage.user("ask:" + "q".repeat(3996)),
+            ChatMessage.assistant("ans:" + "r".repeat(3996)),
+        )
+        val budget = 1000
+
+        val plan = ContextTrimmer.trimWithPlan(
+            history,
+            "gemma-4-E4B-it-Q4_0",
+            budgetTokens = budget,
+        )
+
+        assertEquals(system, plan.messages.first())
+        val firstNonSystem = plan.messages.firstOrNull { it.role != ChatMessage.ROLE_SYSTEM }
+        assertEquals(ChatMessage.ROLE_USER, firstNonSystem?.role)
+        assertTrue(firstNonSystem!!.content.startsWith("ask:"))
+        assertTrue(ContextTrimmer.estimateTokens(plan.messages) <= budget)
+    }
+
+    @Test
+    fun `pinned groups are capped to the token budget`() {
+        val system = ChatMessage.system("sys")
+        val history = listOf(system) + (0 until 3).flatMap { i ->
+            listOf(
+                ChatMessage.user("u$i:" + "a".repeat(4000)),
+                ChatMessage.assistant("a$i"),
+            )
+        }
+        val pinned = setOf(1, 3, 5)
+        val budget = 2000
+
+        val plan = ContextTrimmer.trimWithPlan(
+            history,
+            "gemma-4-E4B-it-Q4_0",
+            budgetTokens = budget,
+            pinnedIndices = pinned,
+        )
+
+        assertTrue(ContextTrimmer.estimateTokens(plan.messages) <= budget)
+        assertTrue(plan.messages.any { it.role == ChatMessage.ROLE_USER })
+        assertTrue(plan.includedIndices.intersect(pinned).isNotEmpty())
+        assertEquals(history.indices.toSet(), plan.includedIndices + plan.trimmedIndices)
+        assertTrue(plan.includedIndices.intersect(plan.trimmedIndices).isEmpty())
+        assertEquals(plan.includedIndices.size, plan.messages.size)
+    }
+
+    @Test
     fun `trimWithPlan reports included and trimmed indices matching messages`() {
         val system = ChatMessage.system("sys")
         val history = listOf(system) + (0 until 6).flatMap { i ->

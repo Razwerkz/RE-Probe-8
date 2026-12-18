@@ -99,7 +99,9 @@ class LlmClient(
         val statuses = runCatching { fetchModelStatuses() }.getOrDefault(emptyMap())
         ids.map { id ->
             val status = statuses[id]
-                ?: statuses.entries.firstOrNull { (key, _) -> key.contains(id) || id.contains(key) }?.value
+                ?: statuses.entries.firstOrNull { (key, _) ->
+                    normalizedModelKey(key) == normalizedModelKey(id)
+                }?.value
                 ?: ModelLoadStatus.UNKNOWN
             LlmModel(
                 id = id,
@@ -108,6 +110,9 @@ class LlmClient(
             )
         }
     }
+
+    private fun normalizedModelKey(value: String): String =
+        value.substringAfterLast('/').removeSuffix(".gguf")
 
     override fun streamChat(request: ChatRequest): Flow<ChatStreamEvent> = callbackFlow {
         val payload = requestJson.encodeToString(

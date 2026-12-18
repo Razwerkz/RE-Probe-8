@@ -3,6 +3,7 @@ package com.redline.reprobe8.nano
 import com.redline.reprobe8.llm.ChatRequest
 import com.redline.reprobe8.llm.ChatStreamEvent
 import com.redline.reprobe8.llm.ContextTrimmer
+import com.redline.reprobe8.llm.DEFAULT_MAX_TOKENS
 import com.redline.reprobe8.llm.GEMINI_NANO_MODEL_ID
 import com.redline.reprobe8.llm.LlmClientApi
 import com.redline.reprobe8.llm.LlmFunctionCall
@@ -156,13 +157,14 @@ class NanoLlmClient(
             throw IOException(NanoErrorMapper.userMessage(error))
         }
 
+        val truncated = contentChars == 0 && reasoningChars > 0 && toolCalls.isEmpty()
         emit(
             ChatStreamEvent.Completed(
                 finishReason = if (toolCalls.isNotEmpty()) "tool_calls" else "stop",
                 contentChars = contentChars,
                 reasoningChars = reasoningChars,
-                truncated = false,
-                suggestedMaxTokens = null,
+                truncated = truncated,
+                suggestedMaxTokens = if (truncated) DEFAULT_MAX_TOKENS else null,
                 toolCalls = toolCalls.toList(),
             ),
         )

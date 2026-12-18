@@ -4,6 +4,7 @@ import com.redline.reprobe8.llm.ChatMessage
 import com.redline.reprobe8.llm.ChatRequest
 import com.redline.reprobe8.llm.ChatStreamEvent
 import com.redline.reprobe8.llm.ContextTrimmer
+import com.redline.reprobe8.llm.DEFAULT_MAX_TOKENS
 import com.redline.reprobe8.llm.GEMINI_NANO_MODEL_ID
 import com.redline.reprobe8.llm.LlmFunctionCall
 import com.redline.reprobe8.llm.LlmFunctionSpec
@@ -222,6 +223,27 @@ class NanoLlmClientTest {
         val captured = backend.generateCalls.single().second
         assertEquals(128, captured.maxOutputTokens)
         assertFalse(captured.enableThinking)
+    }
+
+    @Test
+    fun `reasoning-only response is reported as truncated with retry suggestion`() = runTest {
+        val backend = FakeNanoBackend().apply {
+            capabilities[stable] = availableCaps()
+            generateFlow = {
+                flow { emit(NanoStreamEvent.ThoughtDelta("thinking only")) }
+            }
+        }
+        val manager = NanoModelManager(backend)
+        val client = NanoLlmClient(backend, manager)
+        manager.refresh()
+
+        val events = client.streamChat(userRequest(maxTokens = 64)).toList()
+
+        val completed = events.filterIsInstance<ChatStreamEvent.Completed>().single()
+        assertEquals(0, completed.contentChars)
+        assertTrue(completed.reasoningChars > 0)
+        assertTrue(completed.truncated)
+        assertEquals(DEFAULT_MAX_TOKENS, completed.suggestedMaxTokens)
     }
 
     @Test

@@ -133,6 +133,60 @@ class LlmProvidersTest {
     }
 
     @Test
+    fun `auto fallback re-trims messages to the fallback context budget`() = runTest {
+        val primary = FakeClient(
+            streamFactory = { flow { throw IOException("request too large") } },
+        )
+        val fallback = FakeClient(
+            streamFactory = {
+                flow {
+                    emit(ChatStreamEvent.ContentDelta("ok"))
+                    emit(
+                        ChatStreamEvent.Completed(
+                            finishReason = "stop",
+                            contentChars = 2,
+                            reasoningChars = 0,
+                            truncated = false,
+                        ),
+                    )
+                }
+            },
+        )
+        val messages = listOf(ChatMessage.system("sys")) + (0 until 8).flatMap { i ->
+            listOf(
+                ChatMessage.user("u$i:" + "a".repeat(4000)),
+                ChatMessage.assistant("a$i:" + "b".repeat(4000)),
+            )
+        }
+        val fallbackModelId = ContextTrimmer.GEMMA_4_E4B_MODEL_ID
+        val request = ChatRequest(
+            model = GEMINI_NANO_MODEL_ID,
+            messages = messages,
+            maxTokens = 256,
+        )
+        val client = AutoFallbackLlmClient(
+            primary = primary,
+            fallback = fallback,
+            fallbackModelId = fallbackModelId,
+        )
+
+        val events = client.streamChat(request).toList()
+
+        assertTrue(events.first() is ChatStreamEvent.ProviderSelected)
+        val fallbackRequest = fallback.requests.single()
+        assertEquals(fallbackModelId, fallbackRequest.model)
+        assertEquals(256, fallbackRequest.maxTokens)
+        assertTrue("fallback should receive fewer messages", fallbackRequest.messages.size < messages.size)
+        assertTrue(
+            "fallback estimate must fit its context budget",
+            ContextTrimmer.estimateTokens(fallbackRequest.messages) <=
+                ContextTrimmer.safeContextBudgetFor(fallbackModelId),
+        )
+        assertEquals("sys", fallbackRequest.messages.first().content)
+        assertEquals(messages, primary.requests.single().messages)
+    }
+
+    @Test
     fun `auto fallback announces primary provider metadata before streamed output`() = runTest {
         val nanoInfo = LlmProviderInfo(
             id = "gemini-nano",

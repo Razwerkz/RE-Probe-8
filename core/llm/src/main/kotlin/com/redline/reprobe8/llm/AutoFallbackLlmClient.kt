@@ -58,7 +58,11 @@ class AutoFallbackLlmClient(
             if (emitted) throw primaryError
             try {
                 var announcedFallback = false
-                fallback.streamChat(request.copy(model = fallbackModelId)).collect { event ->
+                val fallbackRequest = request.copy(
+                    model = fallbackModelId,
+                    messages = ContextTrimmer.trim(request.messages, fallbackModelId),
+                )
+                fallback.streamChat(fallbackRequest).collect { event ->
                     if (!announcedFallback) {
                         announcedFallback = true
                         emit(selected(fallback, fallbackModelId, fallbackUsed = true))

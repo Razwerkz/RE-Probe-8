@@ -141,6 +141,43 @@ class LlmClientTest {
     }
 
     @Test
+    fun `fetchModels matches status keys by exact id or normalized filename only`() = runBlocking {
+        server.enqueue(
+            jsonResponse(
+                """{"data":[
+                    {"id":"Qwen3.5-4B-IQ4_NL"},
+                    {"id":"gemma-4-E4B-it-Q4_0"},
+                    {"id":"Qwen3.5-2B-IQ4_NL"},
+                    {"id":"exact-model"}
+                ]}""",
+            ),
+        )
+        server.enqueue(
+            jsonResponse(
+                """{"data":[
+                    {"id":"Qwen3.5-4B","status":{"value":"loaded"}},
+                    {"id":"Qwen3.5-4B-IQ4_NL-extra","status":{"value":"loaded"}},
+                    {"id":"models/gemma-4-E4B-it-Q4_0.gguf","status":{"value":"loaded"}},
+                    {"id":"/opt/models/Qwen3.5-2B-IQ4_NL.gguf","status":{"value":"sleeping"}},
+                    {"id":"exact-model","status":{"value":"unloaded"}}
+                ]}""",
+            ),
+        )
+
+        val models = client.fetchModels()
+
+        assertEquals(
+            listOf(
+                ModelLoadStatus.UNKNOWN,
+                ModelLoadStatus.LOADED,
+                ModelLoadStatus.SLEEPING,
+                ModelLoadStatus.UNLOADED,
+            ),
+            models.map { it.status },
+        )
+    }
+
+    @Test
     fun `streamChat splits reasoning_content and content deltas from sse`() = runBlocking {
         server.enqueue(
             sseResponse(
