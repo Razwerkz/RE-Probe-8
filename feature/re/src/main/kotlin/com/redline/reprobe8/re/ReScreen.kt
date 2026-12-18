@@ -204,7 +204,7 @@ fun ReScreen(
             }
             if (result is McpResult.Failure && result.message.contains("session expired", ignoreCase = true)) {
                 reaClient = null
-                client.close()
+                withContext(Dispatchers.IO) { client.close() }
                 reaTools = emptyList()
                 reaStatus = "SESSION EXPIRED · RECONNECT"
             }

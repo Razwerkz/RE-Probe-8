@@ -10,6 +10,13 @@ const val HISTORY_FORMAT_VERSION = 1
 const val MAX_HISTORY_FILE_BYTES = 512 * 1024
 const val MAX_STORED_SESSIONS = 30
 
+internal fun truncatePreservingSurrogates(content: String, maxChars: Int): String {
+    if (content.length <= maxChars) return content
+    if (maxChars <= 0) return ""
+    val end = if (Character.isHighSurrogate(content[maxChars - 1])) maxChars - 1 else maxChars
+    return content.substring(0, end.coerceAtLeast(0))
+}
+
 @Serializable
 data class StoredChatMessage(
     val id: Long,
@@ -136,7 +143,7 @@ class InferenceHistoryStore(
                     when {
                         message.reasoning.isNotEmpty() -> {
                             val keep = (message.reasoning.length - excessBytes - 32).coerceAtLeast(0)
-                            val newReasoning = message.reasoning.take(keep)
+                            val newReasoning = truncatePreservingSurrogates(message.reasoning, keep)
                             if (newReasoning == message.reasoning) {
                                 null
                             } else {
@@ -148,7 +155,7 @@ class InferenceHistoryStore(
 
                         else -> {
                             val keep = (message.content.length - excessBytes - 32).coerceAtLeast(0)
-                            val newContent = message.content.take(keep)
+                            val newContent = truncatePreservingSurrogates(message.content, keep)
                             if (newContent == message.content) {
                                 null
                             } else {

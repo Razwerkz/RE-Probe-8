@@ -219,6 +219,62 @@ class InferenceHistoryStoreTest {
     }
 
     @Test
+    fun `surrogate safe truncation never splits a utf16 pair`() {
+        val emoji = "\uD83D\uDE00"
+        val text = "a$emoji$emoji"
+
+        assertEquals(text, truncatePreservingSurrogates(text, text.length))
+        assertEquals("", truncatePreservingSurrogates(text, 0))
+        assertEquals("a", truncatePreservingSurrogates(text, 2))
+        assertEquals("a$emoji", truncatePreservingSurrogates(text, 3))
+        assertFalse(truncatePreservingSurrogates(text, 2).lastOrNull()?.isHighSurrogate() ?: false)
+    }
+
+    @Test
+    fun `save trims emoji content without leaving unpaired surrogates`() {
+        val store = store(maxBytes = 1_200, maxSessions = 10)
+        val emoji = "\uD83D\uDE00"
+        val big = StoredInferenceSession(
+            id = "emoji",
+            title = "Emoji",
+            createdAt = 1L,
+            updatedAt = 2L,
+            messages = listOf(
+                StoredChatMessage(
+                    id = 1L,
+                    role = "ASSISTANT",
+                    content = emoji.repeat(400),
+                    reasoning = emoji.repeat(400),
+                ),
+            ),
+        )
+
+        val saved = store.save(listOf(big))
+
+        assertTrue(saved.isNotEmpty())
+        val message = saved.single().messages.single()
+        assertFalse(hasUnpairedSurrogate(message.reasoning))
+        assertFalse(hasUnpairedSurrogate(message.content))
+    }
+
+    private fun hasUnpairedSurrogate(text: String): Boolean {
+        var index = 0
+        while (index < text.length) {
+            val char = text[index]
+            when {
+                char.isHighSurrogate() -> {
+                    if (index + 1 >= text.length || !text[index + 1].isLowSurrogate()) return true
+                    index += 2
+                }
+
+                char.isLowSurrogate() -> return true
+                else -> index += 1
+            }
+        }
+        return false
+    }
+
+    @Test
     fun `save trims reasoning before truncating content under byte cap`() {
         val store = store(maxBytes = 2_000, maxSessions = 10)
         val big = StoredInferenceSession(
