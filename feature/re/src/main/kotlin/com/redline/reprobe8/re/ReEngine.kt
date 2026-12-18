@@ -17,6 +17,8 @@ data class ReAnalysis(
     val hexLines: List<String>,
     val structFields: List<StructField>,
     val strings: List<String>,
+    val entropy: EntropyProfile,
+    val hashes: HashDigests,
 )
 
 object ReEngine {
@@ -28,7 +30,16 @@ object ReEngine {
             hexLines = hexDump(bytes, maxHexBytes),
             structFields = teardown(bytes),
             strings = extractStrings(bytes, minLength = 4, maxStrings = maxStrings),
+            entropy = ReAnalysisTools.entropyProfile(bytes),
+            hashes = ReAnalysisTools.hashes(bytes),
         )
+
+    fun entropyProfile(
+        bytes: ByteArray,
+        blockSize: Int = ReAnalysisTools.ENTROPY_BLOCK_SIZE,
+    ): EntropyProfile = ReAnalysisTools.entropyProfile(bytes, blockSize)
+
+    fun hashes(bytes: ByteArray): HashDigests = ReAnalysisTools.hashes(bytes)
 
     fun hexDump(bytes: ByteArray, maxBytes: Int = 2048): List<String> {
         val limit = minOf(bytes.size, maxBytes.coerceAtLeast(0))
