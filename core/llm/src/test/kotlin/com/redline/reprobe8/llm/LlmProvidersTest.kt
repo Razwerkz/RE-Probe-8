@@ -187,6 +187,59 @@ class LlmProvidersTest {
     }
 
     @Test
+    fun `auto fallback trims to the fallback budget after reserving request maxTokens`() = runTest {
+        val primary = FakeClient(
+            streamFactory = { flow { throw IOException("request too large") } },
+        )
+        val fallback = FakeClient(
+            streamFactory = {
+                flow {
+                    emit(ChatStreamEvent.ContentDelta("ok"))
+                    emit(
+                        ChatStreamEvent.Completed(
+                            finishReason = "stop",
+                            contentChars = 2,
+                            reasoningChars = 0,
+                            truncated = false,
+                        ),
+                    )
+                }
+            },
+        )
+        val messages = listOf(ChatMessage.system("sys")) + (0 until 7).flatMap { i ->
+            listOf(
+                ChatMessage.user("u$i:" + "a".repeat(4000)),
+                ChatMessage.assistant("a$i:" + "b".repeat(4000)),
+            )
+        } + ChatMessage.user("newest:" + "c".repeat(1100))
+        val fallbackModelId = LOCAL_TOOL_MODEL_ID
+        val request = ChatRequest(
+            model = GEMINI_NANO_MODEL_ID,
+            messages = messages,
+            maxTokens = 2048,
+        )
+        val client = AutoFallbackLlmClient(
+            primary = primary,
+            fallback = fallback,
+            fallbackModelId = fallbackModelId,
+        )
+
+        client.streamChat(request).toList()
+
+        val fallbackRequest = fallback.requests.single()
+        assertEquals(2048, fallbackRequest.maxTokens)
+        assertTrue(
+            "fallback should trim below the maxTokens-reserved budget",
+            fallbackRequest.messages.size < messages.size,
+        )
+        val budget = ContextTrimmer.contextLimitFor(fallbackModelId) - 2048
+        assertTrue(
+            "fallback estimate must leave room for maxTokens",
+            ContextTrimmer.estimateTokens(fallbackRequest.messages) <= budget,
+        )
+    }
+
+    @Test
     fun `auto fallback announces primary provider metadata before streamed output`() = runTest {
         val nanoInfo = LlmProviderInfo(
             id = "gemini-nano",

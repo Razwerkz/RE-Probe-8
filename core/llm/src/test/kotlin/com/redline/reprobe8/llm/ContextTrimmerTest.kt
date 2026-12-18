@@ -2,6 +2,7 @@ package com.redline.reprobe8.llm
 
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -253,6 +254,45 @@ class ContextTrimmerTest {
         assertEquals(system, plan.messages.first())
         assertEquals(history.indices.toSet(), plan.includedIndices + plan.trimmedIndices)
         assertTrue(plan.includedIndices.intersect(plan.trimmedIndices).isEmpty())
+    }
+
+    @Test
+    fun `oversized pinned older turn cannot crowd out short newest user turn`() {
+        val system = ChatMessage.system("sys")
+        val pinnedUser = ChatMessage.user("pinned:" + "p".repeat(8000))
+        val history = listOf(
+            system,
+            pinnedUser,
+            ChatMessage.assistant("pinned answer"),
+            ChatMessage.user("latest:check this"),
+        )
+        val budget = 600
+
+        val plan = ContextTrimmer.trimWithPlan(
+            history,
+            "gemma-4-E4B-it-Q4_0",
+            budgetTokens = budget,
+            pinnedIndices = setOf(1),
+        )
+
+        val newest = plan.messages.lastOrNull {
+            it.role == ChatMessage.ROLE_USER && it.content.startsWith("latest:")
+        }
+        assertNotNull("newest user turn must survive", newest)
+        assertEquals("latest:check this", newest?.content)
+        assertTrue(
+            "pinned older turn should still be represented",
+            plan.messages.any { it.role == ChatMessage.ROLE_USER && it.content.startsWith("pinned:") },
+        )
+        assertTrue(ContextTrimmer.estimateTokens(plan.messages) <= budget)
+        assertTrue(
+            "empty truncated assistant content should not be kept",
+            plan.messages.none {
+                it.role == ChatMessage.ROLE_ASSISTANT &&
+                    it.content.isEmpty() &&
+                    it.toolCalls.isEmpty()
+            },
+        )
     }
 
     @Test

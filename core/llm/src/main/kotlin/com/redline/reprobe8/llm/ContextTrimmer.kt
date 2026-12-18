@@ -130,26 +130,43 @@ object ContextTrimmer {
             return TrimPlan(systemMessages, systemIndices.toSet(), allIndices - systemIndices.toSet())
         }
 
-        // Fit pinned groups first so an oversized newest turn cannot evict
-        // them, then fit unpinned groups newest-first with the remaining
-        // budget. Pinned groups are capped against the budget too: oversized
-        // groups drop oldest atomic tool-call/tool-reply sub-groups and
-        // truncate content cleanly while keeping the user turn. Output is
-        // reassembled in original chronological order.
+        // Reserve a guaranteed slice for the active newest user turn before
+        // fitting older pinned groups, so an oversized pinned turn can never
+        // consume the entire remaining budget and omit the latest prompt.
+        // Then fit older pinned groups within the unreserved budget, fit the
+        // active turn, and finally fit older unpinned groups newest-first.
+        // Output is reassembled in original chronological order.
+        val activeGroupIndex = keptGroupIndices.last()
+        val activeGroupTokens = estimateTokens(groups[activeGroupIndex].messages.map { it.message })
+        val activeReserve = minOf(
+            activeGroupTokens,
+            maxOf(1, budgetLeft / 2),
+        ).coerceAtMost(budgetLeft)
         val fittedByGroup = mutableMapOf<Int, List<IndexedMessage>>()
         fun fitGroup(groupIndex: Int) {
-            val groupMessages = groups[groupIndex].messages
-            val fittedGroup = fitGroupIntoBudget(groupMessages, budgetLeft)
+            val fittedGroup = fitGroupIntoBudget(groups[groupIndex].messages, budgetLeft)
             if (fittedGroup.isNotEmpty()) {
                 fittedByGroup[groupIndex] = fittedGroup
                 budgetLeft -= estimateTokens(fittedGroup.map { it.message })
             }
         }
+        var olderPinnedBudget = (budgetLeft - activeReserve).coerceAtLeast(0)
         for (groupIndex in keptGroupIndices.asReversed()) {
-            if (groupIndex in pinnedGroupIndices) fitGroup(groupIndex)
+            if (groupIndex == activeGroupIndex || groupIndex !in pinnedGroupIndices) continue
+            val available = minOf(budgetLeft, olderPinnedBudget)
+            if (available <= 0) continue
+            val fittedGroup = fitGroupIntoBudget(groups[groupIndex].messages, available)
+            if (fittedGroup.isNotEmpty()) {
+                val consumed = estimateTokens(fittedGroup.map { it.message })
+                fittedByGroup[groupIndex] = fittedGroup
+                budgetLeft -= consumed
+                olderPinnedBudget -= consumed
+            }
         }
+        fitGroup(activeGroupIndex)
         for (groupIndex in keptGroupIndices.asReversed()) {
-            if (groupIndex !in pinnedGroupIndices) fitGroup(groupIndex)
+            if (groupIndex == activeGroupIndex || groupIndex in pinnedGroupIndices) continue
+            fitGroup(groupIndex)
         }
         val fitted = keptGroupIndices.flatMap { fittedByGroup[it].orEmpty() }
 
@@ -213,13 +230,21 @@ object ContextTrimmer {
 
         val overhead = messages.sumOf { estimateMessageTokensWithoutContent(it.message) }
         var contentBudget = budgetLeft - overhead
-        return messages.map { indexed ->
+        return messages.mapNotNull { indexed ->
             val message = indexed.message
             val contentTokens = estimateTokens(message.content)
             val allowedTokens = minOf(contentTokens, contentBudget)
             val truncatedContent = truncateContent(message.content, allowedTokens * CHARS_PER_TOKEN)
             contentBudget -= estimateTokens(truncatedContent)
-            IndexedMessage(indexed.index, message.copy(content = truncatedContent))
+            if (
+                message.role != ChatMessage.ROLE_USER &&
+                truncatedContent.isEmpty() &&
+                message.toolCalls.isEmpty()
+            ) {
+                null
+            } else {
+                IndexedMessage(indexed.index, message.copy(content = truncatedContent))
+            }
         }
     }
 

@@ -58,9 +58,17 @@ class AutoFallbackLlmClient(
             if (emitted) throw primaryError
             try {
                 var announcedFallback = false
+                val fallbackBudgetTokens = (
+                    ContextTrimmer.contextLimitFor(fallbackModelId) -
+                        maxOf(ContextTrimmer.SAFETY_MARGIN_TOKENS, request.maxTokens)
+                    ).coerceAtLeast(1)
                 val fallbackRequest = request.copy(
                     model = fallbackModelId,
-                    messages = ContextTrimmer.trim(request.messages, fallbackModelId),
+                    messages = ContextTrimmer.trim(
+                        request.messages,
+                        fallbackModelId,
+                        budgetTokens = fallbackBudgetTokens,
+                    ),
                 )
                 fallback.streamChat(fallbackRequest).collect { event ->
                     if (!announcedFallback) {
