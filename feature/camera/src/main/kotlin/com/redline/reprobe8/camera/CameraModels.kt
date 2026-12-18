@@ -42,6 +42,8 @@ data class CameraModeSwitchState(
 )
 
 object CameraTuning {
+    fun shouldBindImageAnalysis(mode: CameraMode): Boolean = mode == CameraMode.OCR_BARCODE
+
     fun exposureIndexForBoost(range: IntRange?, boost: Boolean): Int? =
         if (range == null || !boost) null else range.last.coerceAtLeast(0)
 

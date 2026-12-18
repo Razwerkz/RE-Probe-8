@@ -242,22 +242,32 @@ fun CameraScreen(
             val preview = Preview.Builder().build().also {
                 it.setSurfaceProvider(previewView.surfaceProvider)
             }
-            val analysis = ImageAnalysis.Builder()
-                .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
-                .build()
-            analysis.setAnalyzer(
-                analysisExecutor,
-                createFrameAnalyzer(
-                    mode = mode,
-                    textRecognizer = textRecognizer,
-                    barcodeScanner = barcodeScanner,
-                    mainExecutor = mainExecutor,
-                    onOcrText = { text -> mainExecutor.execute { ocrText = text } },
-                    onBarcodes = { values -> mainExecutor.execute { barcodeValues = values } },
-                ),
-            )
+            val analysis = if (CameraTuning.shouldBindImageAnalysis(mode)) {
+                ImageAnalysis.Builder()
+                    .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
+                    .build()
+                    .also { useCase ->
+                        useCase.setAnalyzer(
+                            analysisExecutor,
+                            createFrameAnalyzer(
+                                mode = mode,
+                                textRecognizer = textRecognizer,
+                                barcodeScanner = barcodeScanner,
+                                mainExecutor = mainExecutor,
+                                onOcrText = { text -> mainExecutor.execute { ocrText = text } },
+                                onBarcodes = { values -> mainExecutor.execute { barcodeValues = values } },
+                            ),
+                        )
+                    }
+            } else {
+                null
+            }
             analysisRef = analysis
-            val camera = provider.bindToLifecycle(lifecycleOwner, selector, preview, analysis)
+            val camera = if (analysis != null) {
+                provider.bindToLifecycle(lifecycleOwner, selector, preview, analysis)
+            } else {
+                provider.bindToLifecycle(lifecycleOwner, selector, preview)
+            }
             cameraRef = camera
             val info = camera.cameraInfo
             val hasFlash = runCatching { info.hasFlashUnit() }.getOrDefault(false)

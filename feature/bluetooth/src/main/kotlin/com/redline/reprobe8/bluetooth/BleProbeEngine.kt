@@ -14,6 +14,7 @@ import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
 import android.content.pm.PackageManager
+import android.location.LocationManager
 import androidx.core.content.ContextCompat
 import com.redline.reprobe8.plugin.DeclaredPermissions
 import android.os.Handler
@@ -37,6 +38,16 @@ class BleProbeEngine(private val context: Context) {
     private fun hasConnectPermission(): Boolean =
         hasPermission(DeclaredPermissions.BLUETOOTH_CONNECT)
 
+    private fun locationScanError(): String? {
+        val locationManager = context.getSystemService(Context.LOCATION_SERVICE) as? LocationManager
+        val locationEnabled = try {
+            locationManager?.isLocationEnabled == true
+        } catch (_: Exception) {
+            false
+        }
+        return bluetoothScanLocationError(locationEnabled)
+    }
+
     @Suppress("DEPRECATION")
     private fun bluetoothAdapter() =
         (context.getSystemService(Context.BLUETOOTH_SERVICE) as? BluetoothManager)?.adapter
@@ -47,6 +58,7 @@ class BleProbeEngine(private val context: Context) {
                 "BLUETOOTH_SCAN, BLUETOOTH_CONNECT and ACCESS_FINE_LOCATION permissions are required.",
             )
         }
+        locationScanError()?.let { return BleScanOutcome.Failure(it) }
         val adapter = bluetoothAdapter()
             ?: return BleScanOutcome.Failure("Bluetooth adapter is unavailable.")
         if (!adapter.isEnabled) {
@@ -150,6 +162,7 @@ class BleProbeEngine(private val context: Context) {
             try {
                 scanner.startScan(null, settings, callback)
             } catch (error: Exception) {
+                BleScanGuard.rollback(started)
                 if (completed.compareAndSet(false, true) && continuation.isActive) {
                     continuation.resume(
                         BleScanOutcome.Failure("BLE scan could not start: ${error.message ?: error::class.simpleName}"),
@@ -178,6 +191,7 @@ class BleProbeEngine(private val context: Context) {
                 "BLUETOOTH_SCAN, BLUETOOTH_CONNECT and ACCESS_FINE_LOCATION permissions are required.",
             )
         }
+        locationScanError()?.let { return ClassicScanOutcome.Failure(it) }
         val adapter = bluetoothAdapter()
             ?: return ClassicScanOutcome.Failure("Bluetooth adapter is unavailable.")
         if (!adapter.isEnabled) {
@@ -223,20 +237,24 @@ class BleProbeEngine(private val context: Context) {
                                 .takeIf { it != Short.MIN_VALUE }
                                 ?.toInt()
                             val deviceClass = runCatching { device.bluetoothClass?.deviceClass }.getOrNull()
-                            found[address] = ClassicScanDevice(
-                                name = name,
-                                address = address,
-                                rssi = rssi,
-                                deviceClass = deviceClass,
-                                className = ClassicBluetoothFormatter.deviceClassLabel(deviceClass),
-                            )
+                            synchronized(found) {
+                                found[address] = ClassicScanDevice(
+                                    name = name,
+                                    address = address,
+                                    rssi = rssi,
+                                    deviceClass = deviceClass,
+                                    className = ClassicBluetoothFormatter.deviceClassLabel(deviceClass),
+                                )
+                            }
                         }
 
                         BluetoothAdapter.ACTION_DISCOVERY_FINISHED -> {
-                            val devices = found.values.sortedWith(
-                                compareByDescending<ClassicScanDevice> { it.rssi ?: Int.MIN_VALUE }
-                                    .thenBy { it.address },
-                            )
+                            val devices = synchronized(found) {
+                                found.values.sortedWith(
+                                    compareByDescending<ClassicScanDevice> { it.rssi ?: Int.MIN_VALUE }
+                                        .thenBy { it.address },
+                                )
+                            }
                             finish(
                                 ClassicScanOutcome.Success(
                                     ClassicScanResult(
@@ -279,8 +297,10 @@ class BleProbeEngine(private val context: Context) {
                 finish(ClassicScanOutcome.Failure("Bluetooth Classic discovery could not start."))
                 return@suspendCancellableCoroutine
             }
-            timeout = Runnable {
-                val devices = found.values.sortedByDescending { it.rssi ?: Int.MIN_VALUE }
+            val timeoutRunnable = Runnable {
+                val devices = synchronized(found) {
+                    found.values.sortedByDescending { it.rssi ?: Int.MIN_VALUE }
+                }
                 finish(
                     ClassicScanOutcome.Success(
                         ClassicScanResult(
@@ -290,7 +310,8 @@ class BleProbeEngine(private val context: Context) {
                     ),
                 )
             }
-            handler.postDelayed(timeout!!, timeoutMs)
+            timeout = timeoutRunnable
+            handler.postDelayed(timeoutRunnable, timeoutMs)
             continuation.invokeOnCancellation {
                 if (completed.compareAndSet(false, true)) cleanup()
             }

@@ -42,6 +42,13 @@ class WifiSignalModelsTest {
     }
 
     @Test
+    fun `gateway latency probes require local network permission`() {
+        assertEquals("192.168.1.1", gatewayToProbe(hasLocalNetworkPermission = true, gateway = "192.168.1.1"))
+        assertNull(gatewayToProbe(hasLocalNetworkPermission = false, gateway = "192.168.1.1"))
+        assertNull(gatewayToProbe(hasLocalNetworkPermission = true, gateway = null))
+    }
+
+    @Test
     fun `connected wifi status converts to a frozen pin snapshot`() {
         val status = ConnectedWifiStatus(
             ssid = "Razwerkz Corporation",

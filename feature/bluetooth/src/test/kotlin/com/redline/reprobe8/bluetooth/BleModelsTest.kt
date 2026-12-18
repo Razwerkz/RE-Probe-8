@@ -2,6 +2,7 @@ package com.redline.reprobe8.bluetooth
 
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -47,6 +48,29 @@ class BleModelsTest {
             BleScanGuard.resetForTest()
             assertEquals(4, BleScanGuard.remainingStarts(0L))
         }
+    }
+
+    @Test
+    fun `scan throttle rollback returns a reserved slot after a failed start`() {
+        val throttle = BleScanThrottle(maxStarts = 2, windowMs = 30_000L)
+        assertTrue(throttle.tryAcquire(1_000L))
+        assertTrue(throttle.tryAcquire(2_000L))
+        assertFalse(throttle.tryAcquire(3_000L))
+
+        throttle.rollback(2_000L)
+
+        assertEquals(1, throttle.remainingStarts(3_000L))
+        assertTrue(throttle.tryAcquire(3_000L))
+        assertFalse(throttle.tryAcquire(4_000L))
+    }
+
+    @Test
+    fun `location off error explains Bluetooth scans cannot proceed`() {
+        assertNull(bluetoothScanLocationError(locationEnabled = true))
+        val error = bluetoothScanLocationError(locationEnabled = false)
+        assertTrue(error != null)
+        assertTrue(error!!.contains("Location", ignoreCase = true))
+        assertTrue(error.contains("off", ignoreCase = true))
     }
 
     @Test

@@ -21,6 +21,13 @@ class BleScanThrottle(
     }
 
     @Synchronized
+    fun rollback(nowMs: Long) {
+        prune(nowMs)
+        val index = starts.indexOfLast { it == nowMs }
+        if (index >= 0) starts.removeAt(index)
+    }
+
+    @Synchronized
     fun retryAfterMs(nowMs: Long): Long {
         prune(nowMs)
         if (starts.size < maxStarts) return 0L
@@ -35,12 +42,22 @@ class BleScanThrottle(
     }
 }
 
+fun bluetoothScanLocationError(locationEnabled: Boolean): String? =
+    if (locationEnabled) {
+        null
+    } else {
+        "Location services are off; enable Location before scanning Bluetooth devices."
+    }
+
 /** Process-wide BLE scan rate limit: navigating away cannot reset the 4-per-30s window. */
 object BleScanGuard {
     private var throttle = BleScanThrottle()
 
     @Synchronized
     fun tryAcquire(nowMs: Long): Boolean = throttle.tryAcquire(nowMs)
+
+    @Synchronized
+    fun rollback(nowMs: Long) = throttle.rollback(nowMs)
 
     @Synchronized
     fun retryAfterMs(nowMs: Long): Long = throttle.retryAfterMs(nowMs)

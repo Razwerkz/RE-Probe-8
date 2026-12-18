@@ -31,6 +31,13 @@ class CameraModelsTest {
     }
 
     @Test
+    fun `image analysis is bound only for OCR barcode mode`() {
+        CameraMode.entries.forEach { mode ->
+            assertEquals(mode == CameraMode.OCR_BARCODE, CameraTuning.shouldBindImageAnalysis(mode))
+        }
+    }
+
+    @Test
     fun `frame throttle enforces minimum interval`() {
         val gate = FrameThrottle(minIntervalMs = 100L)
         assertTrue(gate.shouldProcess(1_000L))

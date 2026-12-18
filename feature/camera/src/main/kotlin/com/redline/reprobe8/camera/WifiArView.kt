@@ -374,6 +374,7 @@ private class WifiArRenderer(
     }
 
     private val mainHandler = Handler(Looper.getMainLooper())
+    private val lock = Any()
     private val pins = mutableListOf<TrackedPin>()
     private val clearRequested = AtomicBoolean(false)
     private var nextPinId = 1
@@ -399,47 +400,57 @@ private class WifiArRenderer(
         .order(ByteOrder.nativeOrder())
         .asFloatBuffer()
     private var lastDispatchNanos = 0L
+    @Volatile
     private var closed = false
 
     fun resume() {
-        if (session == null) {
-            dispatch(emptyList(), "AR ERROR", initError)
-            return
-        }
-        try {
-            session.resume()
-        } catch (error: Throwable) {
-            dispatch(emptyList(), "AR ERROR", "ARCore camera unavailable: ${error.message}")
+        synchronized(lock) {
+            if (closed) return
+            if (session == null) {
+                dispatch(emptyList(), "AR ERROR", initError)
+                return
+            }
+            try {
+                session.resume()
+            } catch (error: Throwable) {
+                dispatch(emptyList(), "AR ERROR", "ARCore camera unavailable: ${error.message}")
+            }
         }
     }
 
     fun pause() {
-        try {
-            session?.pause()
-        } catch (_: Throwable) {
-            // Session may already be paused or closed.
+        synchronized(lock) {
+            if (closed) return
+            try {
+                session?.pause()
+            } catch (_: Throwable) {
+                // Session may already be paused or closed.
+            }
         }
     }
 
     fun close() {
-        closed = true
-        try {
-            session?.pause()
-        } catch (_: Throwable) {
-            // Session may already be paused or closed.
-        }
-        for (pin in pins) {
+        synchronized(lock) {
+            if (closed) return
+            closed = true
             try {
-                pin.anchor.detach()
+                session?.pause()
             } catch (_: Throwable) {
-                // Already gone.
+                // Session may already be paused or closed.
             }
-        }
-        pins.clear()
-        try {
-            session?.close()
-        } catch (_: Throwable) {
-            // Session may already be closed.
+            for (pin in pins) {
+                try {
+                    pin.anchor.detach()
+                } catch (_: Throwable) {
+                    // Already gone.
+                }
+            }
+            pins.clear()
+            try {
+                session?.close()
+            } catch (_: Throwable) {
+                // Session may already be closed.
+            }
         }
     }
 
@@ -472,10 +483,14 @@ private class WifiArRenderer(
             GLES20.GL_TEXTURE_MAG_FILTER,
             GLES20.GL_LINEAR,
         )
-        try {
-            session?.setCameraTextureName(textureId)
-        } catch (_: Throwable) {
-            // Session may have failed to initialize.
+        synchronized(lock) {
+            if (!closed) {
+                try {
+                    session?.setCameraTextureName(textureId)
+                } catch (_: Throwable) {
+                    // Session may have failed to initialize.
+                }
+            }
         }
     }
 
@@ -488,49 +503,55 @@ private class WifiArRenderer(
         } catch (_: Throwable) {
             Surface.ROTATION_0
         }
-        try {
-            session?.setDisplayGeometry(rotation, width, height)
-        } catch (_: Throwable) {
-            // Session may have failed to initialize.
+        synchronized(lock) {
+            if (!closed) {
+                try {
+                    session?.setDisplayGeometry(rotation, width, height)
+                } catch (_: Throwable) {
+                    // Session may have failed to initialize.
+                }
+            }
         }
     }
 
     override fun onDrawFrame(gl: javax.microedition.khronos.opengles.GL10?) {
-        if (closed) return
-        val activeSession = session
-        if (activeSession == null) {
-            dispatch(emptyList(), "AR ERROR", initError)
-            return
-        }
-        val frame = try {
-            activeSession.update()
-        } catch (error: Throwable) {
-            dispatch(emptyList(), "AR ERROR", "AR session error: ${error.message}")
-            return
-        }
-        if (frame.timestamp == 0L) return
-        drawBackground(frame)
-
-        if (clearRequested.getAndSet(false)) {
-            for (pin in pins) {
-                try {
-                    pin.anchor.detach()
-                } catch (_: Throwable) {
-                    // Already gone.
-                }
+        synchronized(lock) {
+            if (closed) return
+            val activeSession = session
+            if (activeSession == null) {
+                dispatch(emptyList(), "AR ERROR", initError)
+                return
             }
-            pins.clear()
-            lastAutoSampleNs = 0L
-        }
-        maybeAutoSample(frame)
+            val frame = try {
+                activeSession.update()
+            } catch (error: Throwable) {
+                dispatch(emptyList(), "AR ERROR", "AR session error: ${error.message}")
+                return
+            }
+            if (frame.timestamp == 0L) return
+            drawBackground(frame)
 
-        val projection = FloatArray(16)
-        val viewMatrix = FloatArray(16)
-        frame.camera.getProjectionMatrix(projection, 0, 0.1f, 100f)
-        frame.camera.getViewMatrix(viewMatrix, 0)
-        val viewProjection = multiplyMatrices4x4(projection, viewMatrix)
-        val projectedPins = projectPins(frame, viewProjection)
-        dispatch(projectedPins, statusText(frame), null)
+            if (clearRequested.getAndSet(false)) {
+                for (pin in pins) {
+                    try {
+                        pin.anchor.detach()
+                    } catch (_: Throwable) {
+                        // Already gone.
+                    }
+                }
+                pins.clear()
+                lastAutoSampleNs = 0L
+            }
+            maybeAutoSample(frame)
+
+            val projection = FloatArray(16)
+            val viewMatrix = FloatArray(16)
+            frame.camera.getProjectionMatrix(projection, 0, 0.1f, 100f)
+            frame.camera.getViewMatrix(viewMatrix, 0)
+            val viewProjection = multiplyMatrices4x4(projection, viewMatrix)
+            val projectedPins = projectPins(frame, viewProjection)
+            dispatch(projectedPins, statusText(frame), null)
+        }
     }
 
     private fun maybeAutoSample(frame: Frame) {
