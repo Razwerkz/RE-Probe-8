@@ -79,6 +79,86 @@ internal fun cdcTimeoutMessage(timeoutMs: Int, vendorBridge: Boolean): String =
  * device, claims one interface, performs one bounded read-only operation, then
  * releases the interface and closes the connection.
  */
+sealed interface SerialOpenResult {
+    data class Ready(
+        val session: UsbSerialSession,
+        val summary: List<String>,
+    ) : SerialOpenResult
+
+    data class Failure(val message: String) : SerialOpenResult
+}
+
+sealed interface RawDescriptorResult {
+    data class Success(
+        val bytes: ByteArray,
+        val lines: List<String>,
+    ) : RawDescriptorResult
+
+    data class Failure(val message: String) : RawDescriptorResult
+}
+
+/**
+ * Open, bounded read/write handle to a CDC-ACM or vendor UART bridge. The
+ * session owns the connection and releases every claimed interface on close.
+ */
+class UsbSerialSession internal constructor(
+    private val connection: UsbDeviceConnection,
+    private val claimedInterfaces: List<UsbInterface>,
+    private val input: UsbEndpoint,
+    private val output: UsbEndpoint?,
+    val deviceLabel: String,
+    val baudRate: Int,
+    val dataInterfaceId: Int,
+    val controlInterfaceId: Int,
+) {
+    @Volatile
+    private var closed = false
+
+    val isOpen: Boolean get() = !closed
+    val canWrite: Boolean get() = output != null
+
+    /**
+     * Reads one bulk-IN chunk. An empty array means timeout or closed session;
+     * callers poll until cancelled or stopped.
+     */
+    fun read(timeoutMs: Int = 200): ByteArray {
+        if (closed) return ByteArray(0)
+        val buffer = ByteArray(input.maxPacketSize.coerceAtLeast(64))
+        val read = try {
+            connection.bulkTransfer(input, buffer, buffer.size, timeoutMs)
+        } catch (_: Exception) {
+            -1
+        }
+        return if (read > 0) buffer.copyOf(read) else ByteArray(0)
+    }
+
+    fun write(payload: ByteArray, timeoutMs: Int = 1_000): Int {
+        if (closed || output == null || payload.isEmpty()) return -1
+        return try {
+            connection.bulkTransfer(output, payload, payload.size, timeoutMs)
+        } catch (_: Exception) {
+            -1
+        }
+    }
+
+    fun close() {
+        if (closed) return
+        closed = true
+        claimedInterfaces.forEach { usbInterface ->
+            try {
+                connection.releaseInterface(usbInterface)
+            } catch (_: Exception) {
+                // The device may already be gone.
+            }
+        }
+        try {
+            connection.close()
+        } catch (_: Exception) {
+            // Closing a detached device is best-effort.
+        }
+    }
+}
+
 class UsbProbeEngine(private val context: Context) {
 
     sealed interface ProbeResult {
@@ -86,61 +166,188 @@ class UsbProbeEngine(private val context: Context) {
         data class Failure(val message: String) : ProbeResult
     }
 
-    suspend fun monitorCdc(device: UsbDevice, timeoutMs: Int = 2_000): ProbeResult =
+    suspend fun readRawDescriptors(device: UsbDevice): RawDescriptorResult =
         withContext(Dispatchers.IO) {
-            probe(device) { connection ->
-                val cdcDataInterface = findInterface(device, 0x0A)
-                val vendorBridge = cdcDataInterface == null
-                val dataInterface = cdcDataInterface
-                    ?: findVendorSerialInterface(device)
-                    ?: return@probe ProbeResult.Failure(
-                        "No CDC data interface (class 0x0A) or supported UART bridge found.",
-                    )
-                val input = bulkInputEndpoint(dataInterface)
-                    ?: return@probe ProbeResult.Failure("No bulk IN endpoint on the CDC data interface.")
-                val communication = findInterface(device, 0x02)?.takeIf { it.id != dataInterface.id }
-                if (!claim(connection, dataInterface)) {
-                    return@probe ProbeResult.Failure("Could not claim CDC data interface.")
+            val manager = context.getSystemService(Context.USB_SERVICE) as? UsbManager
+                ?: return@withContext RawDescriptorResult.Failure("USB service unavailable.")
+            if (!manager.hasPermission(device)) {
+                return@withContext RawDescriptorResult.Failure(
+                    "USB access has not been granted for this device.",
+                )
+            }
+            val connection = try {
+                manager.openDevice(device)
+            } catch (_: Exception) {
+                null
+            } ?: return@withContext RawDescriptorResult.Failure("Could not open USB device.")
+            try {
+                val raw = try {
+                    connection.rawDescriptors
+                } catch (_: Exception) {
+                    null
                 }
-                var claimedControl: UsbInterface? = null
+                when {
+                    raw == null -> RawDescriptorResult.Failure(
+                        "Raw USB descriptors are not exposed by this device.",
+                    )
+
+                    raw.isEmpty() -> RawDescriptorResult.Failure(
+                        "USB device returned no raw descriptors.",
+                    )
+
+                    else -> RawDescriptorResult.Success(
+                        bytes = raw.copyOf(),
+                        lines = formatUsbRawDescriptorReport(raw),
+                    )
+                }
+            } finally {
                 try {
-                    if (communication != null && claim(connection, communication)) {
-                        claimedControl = communication
-                        configureCdcLine(connection, communication, timeoutMs)
-                    }
-                    val buffer = ByteArray(input.maxPacketSize.coerceAtLeast(64))
-                    val read = connection.bulkTransfer(input, buffer, buffer.size, timeoutMs)
-                    if (read <= 0) {
-                        ProbeResult.Failure(cdcTimeoutMessage(timeoutMs, vendorBridge))
-                    } else {
-                        ProbeResult.Success(
-                            title = "CDC / SERIAL MONITOR",
-                            lines = listOf(
-                                "Device: ${device.productName ?: device.deviceName}",
-                                "Data interface: ${dataInterface.id}",
-                                "Endpoint: ${endpointLabel(input)}",
-                                "Received: $read bytes",
-                                "Hex: ${buffer.copyOf(read).toHex()}",
-                                "Read-only: no bulk OUT data was sent.",
-                            ),
-                        )
-                    }
-                } finally {
-                    claimedControl?.let { control ->
-                        try {
-                            connection.releaseInterface(control)
-                        } catch (_: Exception) {
-                            // The device may already be gone.
-                        }
-                    }
-                    try {
-                        connection.releaseInterface(dataInterface)
-                    } catch (_: Exception) {
-                        // The device may already be gone.
-                    }
+                    connection.close()
+                } catch (_: Exception) {
+                    // Closing a detached device is best-effort.
                 }
             }
         }
+
+    suspend fun controlTransferIn(
+        device: UsbDevice,
+        request: Ep0ControlInRequest,
+        timeoutMs: Int = 2_000,
+    ): ProbeResult = withContext(Dispatchers.IO) {
+        val validated = RawTransfer.validateControlIn(request).getOrElse { error ->
+            return@withContext ProbeResult.Failure(
+                error.message ?: "Invalid control request.",
+            )
+        }
+        probe(device) { connection ->
+            val buffer = ByteArray(validated.wLength)
+            val read = try {
+                connection.controlTransfer(
+                    validated.bmRequestType,
+                    validated.bRequest,
+                    validated.wValue,
+                    validated.wIndex,
+                    buffer,
+                    buffer.size,
+                    timeoutMs,
+                )
+            } catch (_: Exception) {
+                -1
+            }
+            if (read < 0) {
+                ProbeResult.Failure("EP0 CONTROL IN failed or timed out after ${timeoutMs}ms.")
+            } else {
+                ProbeResult.Success(
+                    title = "EP0 CONTROL IN",
+                    lines = buildList {
+                        add(
+                            String.format(
+                                Locale.US,
+                                "Request type: 0x%02X · bRequest: 0x%02X",
+                                validated.bmRequestType,
+                                validated.bRequest,
+                            ),
+                        )
+                        add(
+                            String.format(
+                                Locale.US,
+                                "wValue: 0x%04X · wIndex: 0x%04X · wLength: %d",
+                                validated.wValue,
+                                validated.wIndex,
+                                validated.wLength,
+                            ),
+                        )
+                        add("Received: $read bytes")
+                        if (read > 0) {
+                            add("Hex: ${buffer.copyOf(read).toHex()}")
+                        } else {
+                            add("No data returned.")
+                        }
+                        add("Read-only: IN control transfer only; no OUT data was sent.")
+                    },
+                )
+            }
+        }
+    }
+
+    suspend fun openSerialSession(
+        device: UsbDevice,
+        baudRate: Int = UsbSerialDriver.DEFAULT_BAUD_RATE,
+    ): SerialOpenResult = withContext(Dispatchers.IO) {
+        if (!UsbSerialDriver.isSupportedBaud(baudRate)) {
+            return@withContext SerialOpenResult.Failure(
+                "Unsupported baud rate $baudRate. Choose ${UsbSerialDriver.SUPPORTED_BAUDS.joinToString(", ")}.",
+            )
+        }
+        val manager = context.getSystemService(Context.USB_SERVICE) as? UsbManager
+            ?: return@withContext SerialOpenResult.Failure("USB service unavailable.")
+        if (!manager.hasPermission(device)) {
+            return@withContext SerialOpenResult.Failure("USB access has not been granted for this device.")
+        }
+        val connection = try {
+            manager.openDevice(device)
+        } catch (_: Exception) {
+            null
+        } ?: return@withContext SerialOpenResult.Failure("Could not open USB device.")
+        val cdcDataInterface = findInterface(device, 0x0A)
+        val vendorBridge = cdcDataInterface == null
+        val dataInterface = cdcDataInterface
+            ?: findVendorSerialInterface(device)
+        if (dataInterface == null) {
+            closeConnectionQuietly(connection)
+            return@withContext SerialOpenResult.Failure(
+                "No CDC data interface (class 0x0A) or supported UART bridge found.",
+            )
+        }
+        val input = bulkInputEndpoint(dataInterface)
+        if (input == null) {
+            closeConnectionQuietly(connection)
+            return@withContext SerialOpenResult.Failure("No bulk IN endpoint on the serial data interface.")
+        }
+        val output = bulkOutputEndpoint(dataInterface)
+        val communication = findInterface(device, 0x02)?.takeIf { it.id != dataInterface.id }
+        if (!claim(connection, dataInterface)) {
+            closeConnectionQuietly(connection)
+            return@withContext SerialOpenResult.Failure("Could not claim the serial data interface.")
+        }
+        val claimed = mutableListOf(dataInterface)
+        if (communication != null && claim(connection, communication)) {
+            claimed += communication
+        }
+        val commandInterfaceId = communication?.id ?: dataInterface.id
+        val commands = UsbSerialDriver.initCommands(
+            vendorId = device.vendorId,
+            interfaceClass = dataInterface.interfaceClass,
+            interfaceId = commandInterfaceId,
+            baudRate = baudRate,
+        )
+        val accepted = applySerialInit(connection, commands)
+        val label = device.productName ?: device.deviceName
+        val session = UsbSerialSession(
+            connection = connection,
+            claimedInterfaces = claimed,
+            input = input,
+            output = output,
+            deviceLabel = label,
+            baudRate = baudRate,
+            dataInterfaceId = dataInterface.id,
+            controlInterfaceId = commandInterfaceId,
+        )
+        SerialOpenResult.Ready(
+            session = session,
+            summary = listOf(
+                "Device: $label",
+                "Data interface: ${dataInterface.id}",
+                "Endpoint: ${endpointLabel(input)}",
+                "Control interface: $commandInterfaceId",
+                "Driver: ${serialDriverLabel(device.vendorId, dataInterface.interfaceClass, vendorBridge)}",
+                "Baud: $baudRate 8N1",
+                "Init commands: $accepted/${commands.size} accepted",
+                "TX: ${if (output != null) "bulk OUT available (ARM TX to send)" else "no bulk OUT endpoint"}",
+                "Read-only RX monitor by default.",
+            ),
+        )
+    }
 
     suspend fun monitorHid(device: UsbDevice, timeoutMs: Int = 2_000): ProbeResult =
         withContext(Dispatchers.IO) {
@@ -426,39 +633,62 @@ class UsbProbeEngine(private val context: Context) {
         connection.claimInterface(usbInterface, false) ||
             connection.claimInterface(usbInterface, true)
 
-    private fun configureCdcLine(
+    private fun applySerialInit(
         connection: UsbDeviceConnection,
-        controlInterface: UsbInterface,
-        timeoutMs: Int,
-    ) {
-        // 115200 baud, 1 stop bit, no parity, 8 data bits.
-        val lineCoding = byteArrayOf(0x00, 0xC2.toByte(), 0x01, 0x00, 0x00, 0x00, 0x08)
-        try {
-            connection.controlTransfer(
-                0x21,
-                0x20,
-                0x0000,
-                controlInterface.id,
-                lineCoding,
-                lineCoding.size,
-                timeoutMs,
-            )
-        } catch (_: Exception) {
-            // Line coding setup is best-effort; some CDC bridges do not need it.
+        commands: List<UsbSerialCommand>,
+    ): Int {
+        var accepted = 0
+        commands.forEach { command ->
+            val result = try {
+                connection.controlTransfer(
+                    command.bmRequestType,
+                    command.bRequest,
+                    command.wValue,
+                    command.wIndex,
+                    command.data,
+                    command.data?.size ?: 0,
+                    1_000,
+                )
+            } catch (_: Exception) {
+                -1
+            }
+            if (result >= 0) accepted += 1
         }
+        return accepted
+    }
+
+    private fun serialDriverLabel(
+        vendorId: Int,
+        interfaceClass: Int,
+        vendorBridge: Boolean,
+    ): String = when {
+        interfaceClass and 0xFF == 0x0A -> "CDC-ACM"
+        vendorId and 0xFFFF == 0x1A86 -> "WCH CH340/CH341"
+        vendorId and 0xFFFF == 0x10C4 -> "Silicon Labs CP210x"
+        vendorId and 0xFFFF == 0x0403 -> "FTDI"
+        vendorId and 0xFFFF == 0x067B -> "Prolific PL2303"
+        vendorBridge -> "vendor bridge fallback"
+        else -> "CDC-ACM fallback"
+    }
+
+    private fun closeConnectionQuietly(connection: UsbDeviceConnection) {
         try {
-            connection.controlTransfer(
-                0x21,
-                0x22,
-                0x0003,
-                controlInterface.id,
-                null,
-                0,
-                timeoutMs,
-            )
+            connection.close()
         } catch (_: Exception) {
-            // DTR/RTS setup is best-effort; some CDC bridges do not need it.
+            // Closing a detached device is best-effort.
         }
+    }
+
+    private fun bulkOutputEndpoint(usbInterface: UsbInterface): UsbEndpoint? {
+        for (index in 0 until usbInterface.endpointCount) {
+            val endpoint = runCatching { usbInterface.getEndpoint(index) }.getOrNull() ?: continue
+            if (endpoint.type == UsbConstants.USB_ENDPOINT_XFER_BULK &&
+                endpoint.direction == UsbConstants.USB_DIR_OUT
+            ) {
+                return endpoint
+            }
+        }
+        return null
     }
 
     private fun transfer(

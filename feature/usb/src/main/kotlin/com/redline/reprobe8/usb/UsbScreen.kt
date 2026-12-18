@@ -16,6 +16,7 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -56,8 +57,11 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
+import com.redline.reprobe8.plugin.CaptureRelay
 import com.redline.reprobe8.plugin.DeclaredPermissions
+import com.redline.reprobe8.plugin.ReInputRelay
 import com.redline.reprobe8.plugin.theme.ReProbeColors
+import com.redline.reprobe8.plugin.ui.ProbeChoiceChip
 import com.redline.reprobe8.plugin.ui.ProbeLinesDialog
 import com.redline.reprobe8.plugin.ui.ProbeStatusPill
 import kotlinx.coroutines.CancellationException
@@ -66,6 +70,13 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 private const val ACTION_USB_PERMISSION = "com.redline.reprobe8.USB_PERMISSION"
+
+private data class RawDescriptorDialogState(
+    val deviceName: String,
+    val vidPid: String,
+    val bytes: ByteArray,
+    val lines: List<String>,
+)
 
 @Composable
 fun UsbScreen(
@@ -86,6 +97,8 @@ fun UsbScreen(
     var isProbing by remember { mutableStateOf(false) }
     var probeResult by remember { mutableStateOf<UsbProbeEngine.ProbeResult?>(null) }
     var rawDialogDevice by remember { mutableStateOf<UsbDeviceDescriptor?>(null) }
+    var rawDescriptorState by remember { mutableStateOf<RawDescriptorDialogState?>(null) }
+    var serialDialogDevice by remember { mutableStateOf<UsbDeviceDescriptor?>(null) }
     var pendingHidAction by remember { mutableStateOf<(() -> Unit)?>(null) }
     val hidPermissionLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestPermission(),
@@ -175,6 +188,34 @@ fun UsbScreen(
         isProbing = true
         scope.launch {
             probeResult = probe(device)
+            isProbing = false
+            refreshToken += 1
+        }
+    }
+
+    fun dumpRawDescriptors(descriptor: UsbDeviceDescriptor) {
+        if (isProbing) return
+        val device = findUsbDevice(descriptor.deviceId)
+        if (device == null) {
+            probeResult = UsbProbeEngine.ProbeResult.Failure("USB device is no longer attached.")
+            return
+        }
+        isProbing = true
+        scope.launch {
+            when (val result = engine.readRawDescriptors(device)) {
+                is RawDescriptorResult.Success -> {
+                    rawDescriptorState = RawDescriptorDialogState(
+                        deviceName = descriptor.displayName,
+                        vidPid = UsbIds.formatVidPid(descriptor.vendorId, descriptor.productId),
+                        bytes = result.bytes,
+                        lines = result.lines,
+                    )
+                }
+
+                is RawDescriptorResult.Failure -> {
+                    probeResult = UsbProbeEngine.ProbeResult.Failure(result.message)
+                }
+            }
             isProbing = false
             refreshToken += 1
         }
@@ -286,9 +327,7 @@ fun UsbScreen(
                     device = device,
                     isProbing = isProbing,
                     onRequestPermission = { requestPermission(device.deviceId) },
-                    onCdcMonitor = {
-                        runProbe(device.deviceId) { engine.monitorCdc(it) }
-                    },
+                    onLiveSerial = { serialDialogDevice = device },
                     onHidMonitor = {
                         runHidProbe(device.deviceId)
                     },
@@ -296,6 +335,7 @@ fun UsbScreen(
                         runProbe(device.deviceId) { engine.inquireMassStorage(it) }
                     },
                     onRawEndpoint = { rawDialogDevice = device },
+                    onDumpRawDescriptors = { dumpRawDescriptors(device) },
                     onSendDescriptors = { onSendToInference(formatUsbDeviceTree(device)) },
                 )
                 Spacer(Modifier.height(10.dp))
@@ -305,7 +345,7 @@ fun UsbScreen(
         if (current != null) {
             Spacer(Modifier.height(8.dp))
             Text(
-                text = "Class probes are manual and permission-gated. CDC sets DTR/RTS and reads input; HID reads one input report; Mass Storage sends INQUIRY + READ CAPACITY only. No media blocks are read or written. Raw endpoint transfers are separate, explicitly confirmed, and can send OUT payloads.",
+                text = "Class probes are manual and permission-gated. The live serial terminal initializes CDC-ACM or supported UART bridges and streams RX until stopped; TX stays disabled until ARM TX is checked. HID reads one input report; Mass Storage sends INQUIRY + READ CAPACITY only. No media blocks are read or written. Raw endpoint and EP0 CONTROL IN transfers are separate and explicitly confirmed.",
                 style = MaterialTheme.typography.labelSmall,
                 color = ReProbeColors.TextSecondary,
             )
@@ -332,6 +372,51 @@ fun UsbScreen(
             onSendToInference = {
                 onSendToInference(report)
                 probeResult = null
+            },
+        )
+    }
+
+    rawDescriptorState?.let { state ->
+        RawDescriptorsDialog(
+            state = state,
+            onDismiss = { rawDescriptorState = null },
+            onSaveToLocker = {
+                CaptureRelay.saveBinary(
+                    mode = "USB",
+                    title = "Raw descriptors · ${state.deviceName}",
+                    bytes = state.bytes,
+                    fileName = "usb-raw-descriptors.bin",
+                    tags = listOf("usb", "descriptors", state.vidPid),
+                ) != null
+            },
+            onOpenInRe = {
+                ReInputRelay.submit(
+                    name = "${state.deviceName} raw descriptors",
+                    bytes = state.bytes,
+                    sourceLabel = "USB",
+                )
+                rawDescriptorState = null
+            },
+            onSendToInference = {
+                val report = buildString {
+                    appendLine("RAW USB DESCRIPTORS · ${state.deviceName} · ${state.vidPid}")
+                    state.lines.forEach { appendLine(it) }
+                }.trimEnd()
+                onSendToInference(report)
+                rawDescriptorState = null
+            },
+        )
+    }
+
+    serialDialogDevice?.let { device ->
+        LiveSerialTerminalDialog(
+            device = device,
+            engine = engine,
+            findDevice = { findUsbDevice(device.deviceId) },
+            onDismiss = { serialDialogDevice = null },
+            onSendToInference = { prompt ->
+                onSendToInference(prompt)
+                serialDialogDevice = null
             },
         )
     }
@@ -367,6 +452,10 @@ fun UsbScreen(
                 } else {
                     action()
                 }
+            },
+            onExecuteControlIn = { request ->
+                rawDialogDevice = null
+                runProbe(device.deviceId) { engine.controlTransferIn(it, request) }
             },
         )
     }
@@ -405,10 +494,11 @@ private fun UsbDeviceCard(
     device: UsbDeviceDescriptor,
     isProbing: Boolean,
     onRequestPermission: () -> Unit,
-    onCdcMonitor: () -> Unit,
+    onLiveSerial: () -> Unit,
     onHidMonitor: () -> Unit,
     onInquireMassStorage: () -> Unit,
     onRawEndpoint: () -> Unit,
+    onDumpRawDescriptors: () -> Unit,
     onSendDescriptors: () -> Unit,
 ) {
     val context = LocalContext.current.applicationContext
@@ -508,37 +598,56 @@ private fun UsbDeviceCard(
                         color = Color.White,
                     )
                 }
-            } else if (hasCdc || hasHid || hasMassStorage) {
-                Row(horizontalArrangement = Arrangement.spacedBy(2.dp)) {
-                    if (hasCdc) {
-                        TextButton(onClick = onCdcMonitor, enabled = !isProbing) {
-                            Text(
-                                text = "CDC MONITOR",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = ReProbeColors.Crimson,
-                            )
+            } else {
+                if (hasCdc || hasHid || hasMassStorage) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(2.dp),
+                    ) {
+                        if (hasCdc) {
+                            TextButton(onClick = onLiveSerial, enabled = !isProbing) {
+                                Text(
+                                    text = "LIVE SERIAL",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = ReProbeColors.Crimson,
+                                )
+                            }
                         }
-                    }
-                    if (hasHid) {
-                        TextButton(onClick = onHidMonitor, enabled = !isProbing) {
-                            Text(
-                                text = "HID MONITOR",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = ReProbeColors.Crimson,
-                            )
+                        if (hasHid) {
+                            TextButton(onClick = onHidMonitor, enabled = !isProbing) {
+                                Text(
+                                    text = "HID MONITOR",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = ReProbeColors.Crimson,
+                                )
+                            }
                         }
-                    }
-                    if (hasMassStorage) {
-                        TextButton(onClick = onInquireMassStorage, enabled = !isProbing) {
-                            Text(
-                                text = "MSC INQUIRY",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = ReProbeColors.Crimson,
-                            )
+                        if (hasMassStorage) {
+                            TextButton(onClick = onInquireMassStorage, enabled = !isProbing) {
+                                Text(
+                                    text = "MSC INQUIRY",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = ReProbeColors.Crimson,
+                                )
+                            }
                         }
                     }
                 }
-                if (hasRawEndpoint) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(2.dp),
+                ) {
+                    TextButton(onClick = onDumpRawDescriptors, enabled = !isProbing) {
+                        Text(
+                            text = "DUMP RAW DESCRIPTORS",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = ReProbeColors.Crimson,
+                        )
+                    }
                     TextButton(onClick = onRawEndpoint, enabled = !isProbing) {
                         Text(
                             text = "RAW ENDPOINT WORKBENCH",
@@ -546,28 +655,19 @@ private fun UsbDeviceCard(
                             color = ReProbeColors.Warning,
                         )
                     }
+                }
+                if (!hasCdc && !hasHid && !hasMassStorage && !hasRawEndpoint) {
+                    Text(
+                        text = "Only the default control endpoint (EP0) is exposed; use CONTROL IN to read descriptors or vendor control registers.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = ReProbeColors.TextSecondary,
+                    )
                 }
                 if (isProbing) {
                     Text(
                         text = "PROBE IN PROGRESS…",
                         style = MaterialTheme.typography.labelSmall,
                         color = ReProbeColors.Warning,
-                    )
-                }
-            } else {
-                if (hasRawEndpoint) {
-                    TextButton(onClick = onRawEndpoint, enabled = !isProbing) {
-                        Text(
-                            text = "RAW ENDPOINT WORKBENCH",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = ReProbeColors.Warning,
-                        )
-                    }
-                } else {
-                    Text(
-                        text = "No CDC, HID, Mass Storage, or raw bulk/interrupt endpoint is exposed by this device.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = ReProbeColors.TextSecondary,
                     )
                 }
             }
@@ -629,14 +729,141 @@ private fun rawEndpointOptions(device: UsbDeviceDescriptor): List<RawEndpointOpt
                 }
         }
     }
+@Composable
+private fun RawDescriptorsDialog(
+    state: RawDescriptorDialogState,
+    onDismiss: () -> Unit,
+    onSaveToLocker: () -> Boolean,
+    onOpenInRe: () -> Unit,
+    onSendToInference: () -> Unit,
+) {
+    var savedMessage by remember(state) { mutableStateOf<String?>(null) }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = {
+            Text(
+                text = "RAW USB DESCRIPTORS",
+                style = MaterialTheme.typography.labelLarge,
+            )
+        },
+        text = {
+            Column(
+                modifier = Modifier
+                    .heightIn(max = 460.dp)
+                    .verticalScroll(rememberScrollState()),
+            ) {
+                Text(
+                    text = "${state.deviceName} · ${state.vidPid} · ${state.bytes.size} BYTES",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = ReProbeColors.TextSecondary,
+                )
+                Spacer(Modifier.height(8.dp))
+                Surface(
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(6.dp),
+                    color = ReProbeColors.Charcoal,
+                    border = BorderStroke(1.dp, ReProbeColors.Border),
+                ) {
+                    Column(modifier = Modifier.padding(9.dp)) {
+                        state.lines.forEach { line ->
+                            Text(
+                                text = line,
+                                style = MaterialTheme.typography.labelSmall.copy(
+                                    fontFamily = FontFamily.Monospace,
+                                    lineHeight = 15.sp,
+                                ),
+                                color = ReProbeColors.TextSecondary,
+                            )
+                        }
+                    }
+                }
+                savedMessage?.let { message ->
+                    Spacer(Modifier.height(6.dp))
+                    Text(
+                        text = message,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = ReProbeColors.Warning,
+                    )
+                }
+                Spacer(Modifier.height(8.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+                    TextButton(
+                        onClick = {
+                            savedMessage = if (onSaveToLocker()) {
+                                "SAVED TO CAPTURE LOCKER"
+                            } else {
+                                "LOCKER UNAVAILABLE"
+                            }
+                        },
+                    ) {
+                        Text(
+                            text = "SAVE TO LOCKER",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = ReProbeColors.Crimson,
+                        )
+                    }
+                    TextButton(onClick = onOpenInRe) {
+                        Text(
+                            text = "OPEN IN RE",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = ReProbeColors.Warning,
+                        )
+                    }
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+                    TextButton(onClick = onSendToInference) {
+                        Text(
+                            text = "SEND TO INFERENCE",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = ReProbeColors.Crimson,
+                        )
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = onDismiss) {
+                Text("CLOSE", style = MaterialTheme.typography.labelSmall)
+            }
+        },
+    )
+}
+
+private fun parseEp0Request(
+    requestTypeText: String,
+    bRequestText: String,
+    wValueText: String,
+    wIndexText: String,
+    wLengthText: String,
+): Result<Ep0ControlInRequest> {
+    val requestType = RawTransfer.parseControlNumber(requestTypeText).getOrElse { return Result.failure(it) }
+    val bRequest = RawTransfer.parseControlNumber(bRequestText).getOrElse { return Result.failure(it) }
+    val wValue = RawTransfer.parseControlNumber(wValueText).getOrElse { return Result.failure(it) }
+    val wIndex = RawTransfer.parseControlNumber(wIndexText).getOrElse { return Result.failure(it) }
+    val wLength = RawTransfer.parseControlNumber(wLengthText).getOrElse { return Result.failure(it) }
+    return RawTransfer.validateControlIn(
+        Ep0ControlInRequest(
+            bmRequestType = requestType,
+            bRequest = bRequest,
+            wValue = wValue,
+            wIndex = wIndex,
+            wLength = wLength,
+        ),
+    )
+}
+
+private fun hexField(value: Int, digits: Int): String =
+    "0x" + value.toString(16).uppercase().padStart(digits, '0')
 
 @Composable
 private fun RawEndpointDialog(
     device: UsbDeviceDescriptor,
     onDismiss: () -> Unit,
     onExecute: (RawEndpointOption, ByteArray) -> Unit,
+    onExecuteControlIn: (Ep0ControlInRequest) -> Unit,
 ) {
     val options = remember(device.deviceId, device) { rawEndpointOptions(device) }
+    var tab by rememberSaveable(device.deviceId) { mutableStateOf("ENDPOINT") }
     var selectedKey by rememberSaveable(device.deviceId) { mutableStateOf<String?>(null) }
     var payloadText by rememberSaveable(device.deviceId) { mutableStateOf("") }
     var receiveLengthText by rememberSaveable(device.deviceId) { mutableStateOf("64") }
@@ -644,150 +871,356 @@ private fun RawEndpointDialog(
     var error by remember(device.deviceId) { mutableStateOf<String?>(null) }
     val selected = options.firstOrNull { option -> option.key == selectedKey }
 
+    var requestTypeText by rememberSaveable(device.deviceId) { mutableStateOf("0x80") }
+    var bRequestText by rememberSaveable(device.deviceId) { mutableStateOf("0x06") }
+    var wValueText by rememberSaveable(device.deviceId) { mutableStateOf("0x0100") }
+    var wIndexText by rememberSaveable(device.deviceId) { mutableStateOf("0x0000") }
+    var wLengthText by rememberSaveable(device.deviceId) { mutableStateOf("18") }
+    var confirmedIn by rememberSaveable(device.deviceId) { mutableStateOf(false) }
+    var errorIn by remember(device.deviceId) { mutableStateOf<String?>(null) }
+
     AlertDialog(
         onDismissRequest = onDismiss,
         title = {
             Text(
-                text = "RAW ENDPOINT WORKBENCH",
+                text = "USB RAW WORKBENCH",
                 style = MaterialTheme.typography.labelLarge,
             )
         },
         text = {
             Column(
                 modifier = Modifier
-                    .heightIn(max = 480.dp)
+                    .heightIn(max = 500.dp)
                     .verticalScroll(rememberScrollState()),
             ) {
-                Text(
-                    text = "Manual, one-shot USB transfer. Bulk/interrupt only. A failed or timed-out transfer is aborted; no retries are automatic.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = ReProbeColors.TextSecondary,
-                )
-                Spacer(Modifier.height(8.dp))
-                options.forEach { option ->
-                    val key = option.key
-                    val isSelected = key == selectedKey
-                    Surface(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(vertical = 2.dp)
-                            .clickable {
-                                if (selectedKey != key) {
-                                    selectedKey = key
-                                    confirmed = false
-                                    error = null
-                                }
-                            },
-                        shape = RoundedCornerShape(6.dp),
-                        color = if (isSelected) ReProbeColors.CrimsonDim.copy(alpha = 0.45f) else ReProbeColors.Charcoal,
-                        border = BorderStroke(
-                            1.dp,
-                            if (isSelected) ReProbeColors.Crimson else ReProbeColors.Border,
-                        ),
-                    ) {
-                        Column(modifier = Modifier.padding(9.dp)) {
-                            Text(
-                                text = "CFG ${option.configurationId} · IF ${option.interfaceId} ALT " +
-                                    "${option.alternateSetting} · EP 0x" +
-                                    option.endpoint.address.toString(16).uppercase().padStart(2, '0') +
-                                    " ${option.endpoint.direction} ${option.endpoint.type}",
-                                style = MaterialTheme.typography.labelMedium,
-                                color = ReProbeColors.TextPrimary,
-                            )
-                            Text(
-                                text = "max packet ${option.endpoint.maxPacketSize} · interval ${option.endpoint.interval}",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = ReProbeColors.TextSecondary,
-                            )
-                        }
-                    }
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    ProbeChoiceChip(
+                        text = "RAW ENDPOINT",
+                        selected = tab == "ENDPOINT",
+                        onClick = {
+                            tab = "ENDPOINT"
+                            error = null
+                        },
+                    )
+                    ProbeChoiceChip(
+                        text = "CONTROL IN (EP0)",
+                        selected = tab == "CONTROL",
+                        onClick = {
+                            tab = "CONTROL"
+                            errorIn = null
+                        },
+                    )
                 }
                 Spacer(Modifier.height(8.dp))
-                if (selected != null) {
-                    if (selected.endpoint.direction.equals("IN", ignoreCase = true)) {
-                        OutlinedTextField(
-                            value = receiveLengthText,
-                            onValueChange = {
-                                receiveLengthText = it.filter(Char::isDigit)
-                                error = null
-                            },
-                            modifier = Modifier.fillMaxWidth(),
-                            singleLine = true,
-                            label = {
-                                Text("RECEIVE LENGTH (BYTES)", style = MaterialTheme.typography.labelSmall)
-                            },
+
+                if (tab == "ENDPOINT") {
+                    Text(
+                        text = "Manual, one-shot USB transfer. Bulk/interrupt only. A failed or timed-out transfer is aborted; no retries are automatic.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = ReProbeColors.TextSecondary,
+                    )
+                    Spacer(Modifier.height(8.dp))
+                    if (options.isEmpty()) {
+                        Text(
+                            text = "No bulk/interrupt endpoints are exposed by this device. Use CONTROL IN (EP0) instead.",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = ReProbeColors.Warning,
                         )
-                    } else {
-                        OutlinedTextField(
-                            value = payloadText,
-                            onValueChange = {
-                                payloadText = it
-                                error = null
+                    }
+                    options.forEach { option ->
+                        val key = option.key
+                        val isSelected = key == selectedKey
+                        Surface(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(vertical = 2.dp)
+                                .clickable {
+                                    if (selectedKey != key) {
+                                        selectedKey = key
+                                        confirmed = false
+                                        error = null
+                                    }
+                                },
+                            shape = RoundedCornerShape(6.dp),
+                            color = if (isSelected) {
+                                ReProbeColors.CrimsonDim.copy(alpha = 0.45f)
+                            } else {
+                                ReProbeColors.Charcoal
                             },
-                            modifier = Modifier.fillMaxWidth(),
-                            singleLine = true,
-                            label = {
-                                Text("HEX PAYLOAD (OUT)", style = MaterialTheme.typography.labelSmall)
-                            },
+                            border = BorderStroke(
+                                1.dp,
+                                if (isSelected) ReProbeColors.Crimson else ReProbeColors.Border,
+                            ),
+                        ) {
+                            Column(modifier = Modifier.padding(9.dp)) {
+                                Text(
+                                    text = "CFG ${option.configurationId} · IF ${option.interfaceId} ALT " +
+                                        "${option.alternateSetting} · EP 0x" +
+                                        option.endpoint.address.toString(16).uppercase().padStart(2, '0') +
+                                        " ${option.endpoint.direction} ${option.endpoint.type}",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = ReProbeColors.TextPrimary,
+                                )
+                                Text(
+                                    text = "max packet ${option.endpoint.maxPacketSize} · interval ${option.endpoint.interval}",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = ReProbeColors.TextSecondary,
+                                )
+                            }
+                        }
+                    }
+                    Spacer(Modifier.height(8.dp))
+                    if (selected != null) {
+                        if (selected.endpoint.direction.equals("IN", ignoreCase = true)) {
+                            OutlinedTextField(
+                                value = receiveLengthText,
+                                onValueChange = {
+                                    receiveLengthText = it.filter(Char::isDigit)
+                                    confirmed = false
+                                    error = null
+                                },
+                                modifier = Modifier.fillMaxWidth(),
+                                singleLine = true,
+                                label = {
+                                    Text("RECEIVE LENGTH (BYTES)", style = MaterialTheme.typography.labelSmall)
+                                },
+                            )
+                        } else {
+                            OutlinedTextField(
+                                value = payloadText,
+                                onValueChange = {
+                                    payloadText = it
+                                    confirmed = false
+                                    error = null
+                                },
+                                modifier = Modifier.fillMaxWidth(),
+                                singleLine = true,
+                                label = {
+                                    Text("HEX PAYLOAD (OUT)", style = MaterialTheme.typography.labelSmall)
+                                },
+                            )
+                        }
+                    } else if (options.isNotEmpty()) {
+                        Text(
+                            text = "Select an endpoint above.",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = ReProbeColors.Warning,
+                        )
+                    }
+                    Spacer(Modifier.height(8.dp))
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Checkbox(
+                            checked = confirmed,
+                            onCheckedChange = { confirmed = it },
+                        )
+                        Spacer(Modifier.width(5.dp))
+                        Text(
+                            text = "I understand this is a manual USB transfer.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = ReProbeColors.TextSecondary,
+                        )
+                    }
+                    if (error != null) {
+                        Text(
+                            text = "ERROR // $error",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = ReProbeColors.Danger,
                         )
                     }
                 } else {
                     Text(
-                        text = "Select an endpoint above.",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = ReProbeColors.Warning,
-                    )
-                }
-                Spacer(Modifier.height(8.dp))
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Checkbox(
-                        checked = confirmed,
-                        onCheckedChange = { confirmed = it },
-                    )
-                    Spacer(Modifier.width(5.dp))
-                    Text(
-                        text = "I understand this is a manual USB transfer.",
+                        text = "Read-only control IN request. bmRequestType bit 7 must be 1; OUT, no-data, and malformed requests are rejected.",
                         style = MaterialTheme.typography.bodySmall,
                         color = ReProbeColors.TextSecondary,
                     )
-                }
-                if (error != null) {
+                    Spacer(Modifier.height(8.dp))
                     Text(
-                        text = "ERROR // $error",
+                        text = "REQUEST TYPE",
                         style = MaterialTheme.typography.labelSmall,
-                        color = ReProbeColors.Danger,
+                        color = ReProbeColors.TextSecondary,
                     )
+                    Spacer(Modifier.height(4.dp))
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        listOf("0x80" to "STD 0x80", "0xA1" to "CLASS 0xA1", "0xC0" to "VENDOR 0xC0")
+                            .forEach { (value, label) ->
+                                ProbeChoiceChip(
+                                    text = label,
+                                    selected = requestTypeText.equals(value, ignoreCase = true),
+                                    onClick = {
+                                        requestTypeText = value
+                                        confirmedIn = false
+                                        errorIn = null
+                                    },
+                                )
+                            }
+                    }
+                    Spacer(Modifier.height(6.dp))
+                    OutlinedTextField(
+                        value = requestTypeText,
+                        onValueChange = {
+                            requestTypeText = it
+                            confirmedIn = false
+                            errorIn = null
+                        },
+                        modifier = Modifier.fillMaxWidth(),
+                        singleLine = true,
+                        label = { Text("bmRequestType", style = MaterialTheme.typography.labelSmall) },
+                    )
+                    Spacer(Modifier.height(4.dp))
+                    OutlinedTextField(
+                        value = bRequestText,
+                        onValueChange = {
+                            bRequestText = it
+                            confirmedIn = false
+                            errorIn = null
+                        },
+                        modifier = Modifier.fillMaxWidth(),
+                        singleLine = true,
+                        label = { Text("bRequest", style = MaterialTheme.typography.labelSmall) },
+                    )
+                    Spacer(Modifier.height(4.dp))
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        OutlinedTextField(
+                            value = wValueText,
+                            onValueChange = {
+                                wValueText = it
+                                confirmedIn = false
+                                errorIn = null
+                            },
+                            modifier = Modifier.weight(0.5f),
+                            singleLine = true,
+                            label = { Text("wValue", style = MaterialTheme.typography.labelSmall) },
+                        )
+                        OutlinedTextField(
+                            value = wIndexText,
+                            onValueChange = {
+                                wIndexText = it
+                                confirmedIn = false
+                                errorIn = null
+                            },
+                            modifier = Modifier.weight(0.5f),
+                            singleLine = true,
+                            label = { Text("wIndex", style = MaterialTheme.typography.labelSmall) },
+                        )
+                    }
+                    Spacer(Modifier.height(4.dp))
+                    OutlinedTextField(
+                        value = wLengthText,
+                        onValueChange = {
+                            wLengthText = it
+                            confirmedIn = false
+                            errorIn = null
+                        },
+                        modifier = Modifier.fillMaxWidth(),
+                        singleLine = true,
+                        label = { Text("wLength (1..4096)", style = MaterialTheme.typography.labelSmall) },
+                    )
+                    Spacer(Modifier.height(8.dp))
+                    Text(
+                        text = "QUICK PRESETS",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = ReProbeColors.TextSecondary,
+                    )
+                    Spacer(Modifier.height(4.dp))
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        RawTransfer.controlInPresets().forEach { preset ->
+                            ProbeChoiceChip(
+                                text = preset.label,
+                                selected = false,
+                                onClick = {
+                                    requestTypeText = hexField(preset.request.bmRequestType, 2)
+                                    bRequestText = hexField(preset.request.bRequest, 2)
+                                    wValueText = hexField(preset.request.wValue, 4)
+                                    wIndexText = hexField(preset.request.wIndex, 4)
+                                    wLengthText = preset.request.wLength.toString()
+                                    confirmedIn = false
+                                    errorIn = null
+                                },
+                            )
+                        }
+                    }
+                    Spacer(Modifier.height(8.dp))
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Checkbox(
+                            checked = confirmedIn,
+                            onCheckedChange = { confirmedIn = it },
+                        )
+                        Spacer(Modifier.width(5.dp))
+                        Text(
+                            text = "I understand this is a read-only EP0 IN control transfer.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = ReProbeColors.TextSecondary,
+                        )
+                    }
+                    if (errorIn != null) {
+                        Text(
+                            text = "ERROR // $errorIn",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = ReProbeColors.Danger,
+                        )
+                    }
                 }
             }
         },
         confirmButton = {
             TextButton(
-                enabled = confirmed && selected != null,
+                enabled = if (tab == "ENDPOINT") confirmed && selected != null else confirmedIn,
                 onClick = {
-                    val option = selected ?: return@TextButton
-                    if (option.endpoint.direction.equals("IN", ignoreCase = true)) {
-                        val length = receiveLengthText.toIntOrNull()
-                        if (length == null || length !in 1..65_536) {
-                            error = "Receive length must be 1..65536 bytes."
+                    if (tab == "ENDPOINT") {
+                        val option = selected ?: return@TextButton
+                        if (option.endpoint.direction.equals("IN", ignoreCase = true)) {
+                            val length = receiveLengthText.toIntOrNull()
+                            if (length == null || length !in 1..65_536) {
+                                error = "Receive length must be 1..65536 bytes."
+                            } else {
+                                onExecute(option, ByteArray(length))
+                            }
                         } else {
-                            onExecute(option, ByteArray(length))
+                            val parsed = RawTransfer.parseHexPayload(payloadText)
+                            parsed.fold(
+                                onSuccess = { bytes ->
+                                    if (bytes.isEmpty()) {
+                                        error = "OUT payload is empty."
+                                    } else {
+                                        onExecute(option, bytes)
+                                    }
+                                },
+                                onFailure = { error = it.message ?: "Invalid hex payload." },
+                            )
                         }
                     } else {
-                        val parsed = RawTransfer.parseHexPayload(payloadText)
-                        parsed.fold(
-                            onSuccess = { bytes ->
-                                if (bytes.isEmpty()) {
-                                    error = "OUT payload is empty."
-                                } else {
-                                    onExecute(option, bytes)
-                                }
-                            },
-                            onFailure = { error = it.message ?: "Invalid hex payload." },
+                        parseEp0Request(
+                            requestTypeText = requestTypeText,
+                            bRequestText = bRequestText,
+                            wValueText = wValueText,
+                            wIndexText = wIndexText,
+                            wLengthText = wLengthText,
+                        ).fold(
+                            onSuccess = { request -> onExecuteControlIn(request) },
+                            onFailure = { errorIn = it.message ?: "Invalid control request." },
                         )
                     }
                 },
             ) {
-                Text("EXECUTE", style = MaterialTheme.typography.labelSmall)
+                Text(
+                    text = if (tab == "ENDPOINT") "EXECUTE" else "EXECUTE CONTROL IN",
+                    style = MaterialTheme.typography.labelSmall,
+                )
             }
         },
         dismissButton = {

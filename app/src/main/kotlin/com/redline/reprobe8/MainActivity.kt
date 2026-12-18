@@ -46,6 +46,7 @@ import com.redline.reprobe8.network.NetworkPlugin
 import com.redline.reprobe8.plugin.CaptureLockerController
 import com.redline.reprobe8.plugin.CaptureRelay
 import com.redline.reprobe8.plugin.ProbeMode
+import com.redline.reprobe8.plugin.ReInputRelay
 import com.redline.reprobe8.plugin.captureInferencePrompt
 import com.redline.reprobe8.re.RePlugin
 import com.redline.reprobe8.selfdiag.HostTelemetryCollector
@@ -215,6 +216,13 @@ fun ReProbeApp(isUnfolded: Boolean) {
 
     val selectedPlugin = selectedModeName?.let { modeName ->
         ProbeMode.entries.firstOrNull { it.name == modeName }?.let { pluginsByMode[it] }
+    }
+    val pendingReInput by ReInputRelay.pending.collectAsStateWithLifecycle()
+    LaunchedEffect(pendingReInput) {
+        if (pendingReInput != null) {
+            showCaptureLockerState.value = false
+            selectedModeName = ProbeMode.RE.name
+        }
     }
     when (val plugin = selectedPlugin) {
         null -> HomeGridScreen(
