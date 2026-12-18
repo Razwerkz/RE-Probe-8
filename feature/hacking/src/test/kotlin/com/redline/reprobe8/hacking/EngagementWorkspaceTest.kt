@@ -109,6 +109,111 @@ class EngagementWorkspaceTest {
     }
 
     @Test
+    fun `findings without evidence ids scope evidence to current goal or location`() {
+        val workspace = EngagementWorkspace()
+        val goal1 = workspace.beginRun("First target")
+        val intent1 = workspace.startIntent(
+            goal1.id,
+            "net.tcp_probe",
+            "TCP probe",
+            "127.0.0.1",
+            mapOf("host" to "127.0.0.1"),
+        )
+        val evidence1 = workspace.recordToolResult(
+            intent1.id,
+            "net.tcp_probe",
+            mapOf("host" to "127.0.0.1"),
+            "TCP reachable",
+        )!!.evidence
+        val goal2 = workspace.beginRun("Second target")
+        val intent2 = workspace.startIntent(
+            goal2.id,
+            "net.http_probe",
+            "HTTP probe",
+            "10.0.0.5",
+            mapOf("host" to "10.0.0.5"),
+        )
+        val evidence2 = workspace.recordToolResult(
+            intent2.id,
+            "net.http_probe",
+            mapOf("host" to "10.0.0.5"),
+            "HTTP 200",
+        )!!.evidence
+
+        val goalFinding = workspace.recordFinding(
+            title = "Second target finding",
+            severityInput = "LOW",
+            severityRationale = "Current goal evidence only.",
+        ).getOrThrow()
+        assertEquals(listOf(evidence2), goalFinding.evidence)
+
+        val locationFinding = workspace.recordFinding(
+            title = "Location finding",
+            severityInput = "LOW",
+            severityRationale = "Location match plus current goal.",
+            location = "127.0.0.1",
+        ).getOrThrow()
+        assertTrue(locationFinding.evidence.containsAll(listOf(evidence1, evidence2)))
+        assertEquals(2, locationFinding.evidence.size)
+
+        val fallbackWorkspace = EngagementWorkspace()
+        fallbackWorkspace.recordEvidence(
+            "net.tcp_probe",
+            mapOf("host" to "192.168.1.10"),
+            "first result",
+        )
+        val latest = fallbackWorkspace.recordEvidence(
+            "net.http_probe",
+            mapOf("host" to "192.168.1.20"),
+            "latest result",
+        )
+        val fallbackFinding = fallbackWorkspace.recordFinding(
+            title = "Fallback finding",
+            severityInput = "LOW",
+            severityRationale = "No matching evidence.",
+            location = "192.168.1.99",
+        ).getOrThrow()
+        assertEquals(listOf(latest), fallbackFinding.evidence)
+    }
+
+    @Test
+    fun `findings with explicit evidence ids select only requested evidence`() {
+        val workspace = EngagementWorkspace()
+        val goal1 = workspace.beginRun("First")
+        val intent1 = workspace.startIntent(goal1.id, "net.tcp_probe", "TCP", "127.0.0.1", mapOf("host" to "127.0.0.1"))
+        val evidence1 = workspace.recordToolResult(
+            intent1.id,
+            "net.tcp_probe",
+            mapOf("host" to "127.0.0.1"),
+            "reachable",
+        )!!.evidence
+        val goal2 = workspace.beginRun("Second")
+        val intent2 = workspace.startIntent(goal2.id, "net.http_probe", "HTTP", "10.0.0.5", mapOf("host" to "10.0.0.5"))
+        workspace.recordToolResult(
+            intent2.id,
+            "net.http_probe",
+            mapOf("host" to "10.0.0.5"),
+            "HTTP 200",
+        )
+
+        val finding = workspace.recordFinding(
+            title = "Explicit evidence",
+            severityInput = "LOW",
+            severityRationale = "Requested evidence id.",
+            evidenceIds = listOf(evidence1.id),
+        ).getOrThrow()
+        assertEquals(listOf(evidence1), finding.evidence)
+        assertTrue(
+            workspace.recordFinding(
+                title = "Unknown evidence",
+                severityInput = "LOW",
+                severityRationale = "Missing id.",
+                evidenceIds = listOf("EV-999"),
+            ).isFailure,
+        )
+    }
+
+    @Test
     fun `coverage reflects scope targets and clear resets all state`() {
         val workspace = EngagementWorkspace()
         val goal = workspace.beginRun("Scope check")

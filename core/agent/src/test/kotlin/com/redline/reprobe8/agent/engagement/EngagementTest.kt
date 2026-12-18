@@ -3,6 +3,10 @@ package com.redline.reprobe8.agent.engagement
 import com.redline.reprobe8.agent.tools.ProbeToolSpec
 import com.redline.reprobe8.agent.tools.ToolAvailability
 import com.redline.reprobe8.agent.tools.ToolRisk
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -169,5 +173,59 @@ class EngagementTest {
         assertTrue(session.abort())
         assertEquals(EngagementStatus.ABORTED, session.status)
         assertFalse(session.approve())
+    }
+
+    @Test
+    fun `concurrent status transitions and active approvals are serialized`() {
+        val threads = 16
+        repeat(30) {
+            val session = EngagementSession.create(scope)!!
+            val pool = Executors.newFixedThreadPool(threads)
+            try {
+                val ready = CountDownLatch(threads)
+                val start = CountDownLatch(1)
+                val submitted = AtomicInteger()
+                repeat(threads) {
+                    pool.execute {
+                        ready.countDown()
+                        start.await()
+                        if (session.submitForApproval()) submitted.incrementAndGet()
+                    }
+                }
+                ready.await()
+                start.countDown()
+                pool.shutdown()
+                assertTrue(pool.awaitTermination(5, TimeUnit.SECONDS))
+                assertEquals(1, submitted.get())
+            } finally {
+                pool.shutdownNow()
+            }
+
+            assertTrue(session.approve())
+            assertTrue(session.approveToolCall("net.scan", "192.168.1.10"))
+            val active = tool(id = "net.scan", risk = ToolRisk.ACTIVE)
+            val approvalPool = Executors.newFixedThreadPool(threads)
+            try {
+                val ready = CountDownLatch(threads)
+                val start = CountDownLatch(1)
+                val allowed = AtomicInteger()
+                repeat(threads) {
+                    approvalPool.execute {
+                        ready.countDown()
+                        start.await()
+                        if (session.authorizeTool(active, "192.168.1.10") == ToolAuthorization.Allowed) {
+                            allowed.incrementAndGet()
+                        }
+                    }
+                }
+                ready.await()
+                start.countDown()
+                approvalPool.shutdown()
+                assertTrue(approvalPool.awaitTermination(5, TimeUnit.SECONDS))
+                assertEquals(1, allowed.get())
+            } finally {
+                approvalPool.shutdownNow()
+            }
+        }
     }
 }

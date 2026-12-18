@@ -126,6 +126,7 @@ class EngagementWorkspace {
         severityRationale: String,
         cwe: String? = null,
         location: String? = null,
+        evidenceIds: List<String>? = null,
     ): Result<Finding> = synchronized(lock) {
         val severity = FindingSeverity.entries.firstOrNull {
             it.name.equals(severityInput.trim(), ignoreCase = true)
@@ -134,7 +135,13 @@ class EngagementWorkspace {
                 "Invalid severity '$severityInput'; use INFORMATIONAL, LOW, MEDIUM, HIGH or CRITICAL.",
             ),
         )
-        val collectedEvidence = evidence.toList()
+        val evidenceResult = selectEvidenceForFinding(evidenceIds, location)
+        if (evidenceResult.isFailure) {
+            val error = evidenceResult.exceptionOrNull()
+                ?: IllegalArgumentException("Invalid evidence selection.")
+            return@synchronized Result.failure(error)
+        }
+        val collectedEvidence = evidenceResult.getOrThrow()
         val finding = Finding(
             id = "F-$nextFindingId",
             title = title.trim(),
@@ -212,6 +219,40 @@ class EngagementWorkspace {
         nextFactId = 1
         nextEvidenceId = 1
         nextFindingId = 1
+    }
+
+    private fun selectEvidenceForFinding(
+        evidenceIds: List<String>?,
+        location: String?,
+    ): Result<List<EvidenceRecord>> {
+        if (evidenceIds != null) {
+            val byId = evidence.associateBy { it.id }
+            val requested = evidenceIds.map { it.trim() }
+            val missing = requested.firstOrNull { it.isEmpty() || it !in byId }
+            if (missing != null) {
+                return Result.failure(IllegalArgumentException("Unknown evidence id '$missing'."))
+            }
+            return Result.success(requested.map { byId.getValue(it) })
+        }
+        if (evidence.isEmpty()) return Result.success(emptyList())
+        val currentGoalId = goals.lastOrNull()?.id
+        val currentGoalEvidenceIds = if (currentGoalId == null) {
+            emptySet()
+        } else {
+            facts.asSequence()
+                .filter { it.goalId == currentGoalId }
+                .mapNotNull { it.evidenceId }
+                .toSet()
+        }
+        val normalizedLocation = location?.trim()?.lowercase()?.takeIf { it.isNotEmpty() }
+        val matched = evidence.filter { record ->
+            record.id in currentGoalEvidenceIds ||
+                (
+                    normalizedLocation != null &&
+                        record.target?.trim()?.lowercase() == normalizedLocation
+                    )
+        }
+        return Result.success(matched.ifEmpty { listOfNotNull(evidence.lastOrNull()) })
     }
 
     private fun newEvidence(

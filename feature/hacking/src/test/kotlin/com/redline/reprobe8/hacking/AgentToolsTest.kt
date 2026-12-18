@@ -96,6 +96,26 @@ class AgentToolsTest {
     }
 
     @Test
+    fun `parseEvidenceIds accepts separate and json array forms and ignores blank input`() {
+        assertEquals(listOf("EV-1", "EV-2"), parseEvidenceIds("EV-1, EV-2"))
+        assertEquals(listOf("EV-1", "EV-2"), parseEvidenceIds(" EV-1  EV-2 "))
+        assertEquals(listOf("EV-1", "EV-2"), parseEvidenceIds("""["EV-1","EV-2"]"""))
+        assertNull(parseEvidenceIds(null))
+        assertNull(parseEvidenceIds("   "))
+        assertNull(parseEvidenceIds("[]"))
+    }
+
+    @Test
+    fun `finding record schema exposes optional evidence ids`() {
+        val templates = AgentToolbox.deviceToolTemplates()
+        val template = templates.first { it.spec.id == FINDING_RECORD_TOOL_ID }
+        val properties = template.schema.jsonObject.getValue("properties").jsonObject
+        assertTrue(properties.containsKey("evidence_ids"))
+        assertEquals("string", properties.getValue("evidence_ids").jsonObject.getValue("type").jsonPrimitive.content)
+        assertTrue(template.spec.inputHint.contains("evidence_ids"))
+    }
+
+    @Test
     fun `all live agent tool schemas convert to ML Kit declarations`() {
         val templates = AgentToolbox.deviceToolTemplates()
         assertEquals(

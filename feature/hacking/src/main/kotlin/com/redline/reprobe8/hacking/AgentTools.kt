@@ -53,6 +53,18 @@ fun parseToolArguments(text: String): Map<String, String> = runCatching {
     }
 }.getOrDefault(emptyMap())
 
+/** Parses optional comma/whitespace-separated or JSON-array evidence ids. */
+fun parseEvidenceIds(raw: String?): List<String>? {
+    val text = raw?.trim().orEmpty()
+    if (text.isEmpty()) return null
+    val normalized = text.removePrefix("[").removeSuffix("]")
+    val ids = normalized
+        .split(Regex("[,\\s]+"))
+        .map { it.trim().trim('"', '\'', '[', ']') }
+        .filter { it.isNotEmpty() }
+    return ids.ifEmpty { null }
+}
+
 class AgentToolbox(
     val tools: List<AgentTool>,
     val workspace: EngagementWorkspace = EngagementWorkspace(),
@@ -309,11 +321,11 @@ class AgentToolbox(
                 spec = ProbeToolSpec(
                     id = FINDING_RECORD_TOOL_ID,
                     title = "Record evidence-backed finding",
-                    description = "Record a finding for the current engagement using the evidence collected so far. Call after gathering tool results.",
+                    description = "Record a finding for the current engagement using the evidence collected so far. Call after gathering tool results and optionally cite evidence_ids.",
                     risk = ToolRisk.READ_ONLY,
                     availability = ToolAvailability.AVAILABLE,
                     requiredPermissions = emptyList(),
-                    inputHint = "title, severity, severity_rationale, cwe?, location?",
+                    inputHint = "title, severity, severity_rationale, cwe?, location?, evidence_ids?",
                 ),
                 schema = objectSchema(
                     properties = mapOf(
@@ -322,6 +334,10 @@ class AgentToolbox(
                         "severity_rationale" to stringProp("Why this severity applies"),
                         "cwe" to stringProp("Optional CWE identifier"),
                         "location" to stringProp("Optional affected location or component"),
+                        "evidence_ids" to stringProp(
+                            "Optional comma-separated evidence IDs to cite (for example EV-1, EV-2); " +
+                                "omit to scope evidence from the current goal or location",
+                        ),
                     ),
                     required = listOf("title", "severity", "severity_rationale"),
                 ),
@@ -523,6 +539,7 @@ class AgentToolbox(
                             severityRationale = args["severity_rationale"].orEmpty(),
                             cwe = args["cwe"],
                             location = args["location"],
+                            evidenceIds = parseEvidenceIds(args["evidence_ids"]),
                         ).fold(
                             onSuccess = { finding ->
                                 "Recorded ${finding.id}: ${finding.title} " +

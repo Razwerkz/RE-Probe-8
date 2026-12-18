@@ -108,6 +108,30 @@ class HackingAgentTest {
     }
 
     @Test
+    fun `system prompt lists every active tool`() = runTest {
+        val client = ScriptedClient(ArrayDeque(listOf(text("ok"))))
+        val agent = HackingAgent(
+            client,
+            AgentToolbox(listOf(tool("selfdiag.snapshot", executed = mutableListOf()))),
+        )
+
+        val result = agent.run(approvedSession(), "check", {}, { true })
+
+        assertEquals("ok", result)
+        val system = client.requests.single().messages.first().content
+        listOf(
+            "net.tcp_probe",
+            "net.http_probe",
+            "net.banner_probe",
+            "net.tls_probe",
+            "net.port_inventory",
+            "ble.gatt",
+        ).forEach { toolId ->
+            assertTrue("system prompt must mention $toolId", system.contains(toolId))
+        }
+    }
+
+    @Test
     fun `read only tool executes and its result is fed back to the model`() = runTest {
         val executed = mutableListOf<Map<String, String>>()
         val client = ScriptedClient(

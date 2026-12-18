@@ -38,82 +38,89 @@ class EngagementSession private constructor(
     val scope: EngagementScope,
     initialState: EngagementStatus,
 ) {
+    private val lock = Any()
+
+    @Volatile
     var status: EngagementStatus = initialState
         private set
 
     private val approvedToolCalls = mutableSetOf<Pair<String, String?>>()
 
-    fun submitForApproval(): Boolean {
-        if (status != EngagementStatus.DRAFT) return false
+    fun submitForApproval(): Boolean = synchronized(lock) {
+        if (status != EngagementStatus.DRAFT) return@synchronized false
         status = EngagementStatus.AWAITING_APPROVAL
-        return true
+        true
     }
 
-    fun approve(): Boolean {
-        if (status != EngagementStatus.AWAITING_APPROVAL) return false
+    fun approve(): Boolean = synchronized(lock) {
+        if (status != EngagementStatus.AWAITING_APPROVAL) return@synchronized false
         status = EngagementStatus.APPROVED
-        return true
+        true
     }
 
-    fun pause(): Boolean {
-        if (status != EngagementStatus.APPROVED) return false
+    fun pause(): Boolean = synchronized(lock) {
+        if (status != EngagementStatus.APPROVED) return@synchronized false
         approvedToolCalls.clear()
         status = EngagementStatus.PAUSED
-        return true
+        true
     }
 
-    fun resume(): Boolean {
-        if (status != EngagementStatus.PAUSED) return false
+    fun resume(): Boolean = synchronized(lock) {
+        if (status != EngagementStatus.PAUSED) return@synchronized false
         status = EngagementStatus.APPROVED
-        return true
+        true
     }
 
-    fun abort(): Boolean {
-        if (status in TERMINAL_ENGAGEMENT_STATES) return false
+    fun abort(): Boolean = synchronized(lock) {
+        if (status in TERMINAL_ENGAGEMENT_STATES) return@synchronized false
         approvedToolCalls.clear()
         status = EngagementStatus.ABORTED
-        return true
+        true
     }
 
-    fun complete(): Boolean {
-        if (status != EngagementStatus.APPROVED && status != EngagementStatus.PAUSED) return false
+    fun complete(): Boolean = synchronized(lock) {
+        if (status != EngagementStatus.APPROVED && status != EngagementStatus.PAUSED) {
+            return@synchronized false
+        }
         approvedToolCalls.clear()
         status = EngagementStatus.COMPLETED
-        return true
+        true
     }
 
-    fun authorizeTool(tool: ProbeToolSpec, target: String?): ToolAuthorization {
+    fun authorizeTool(tool: ProbeToolSpec, target: String?): ToolAuthorization = synchronized(lock) {
         if (status != EngagementStatus.APPROVED) {
-            return ToolAuthorization.Denied(
+            return@synchronized ToolAuthorization.Denied(
                 "Engagement is ${status.name.lowercase()}; approve it before any tool call.",
             )
         }
         if (tool.risk != ToolRisk.READ_ONLY && target.isNullOrBlank()) {
-            return ToolAuthorization.Denied("Active tools require an explicit in-scope target.")
+            return@synchronized ToolAuthorization.Denied(
+                "Active tools require an explicit in-scope target.",
+            )
         }
         if (target != null && !scope.isInScope(target)) {
-            return ToolAuthorization.Denied("Target is outside the approved engagement scope.")
+            return@synchronized ToolAuthorization.Denied("Target is outside the approved engagement scope.")
         }
         if (tool.availability == ToolAvailability.PLANNED) {
-            return ToolAuthorization.Denied("Tool is planned and not yet executable.")
+            return@synchronized ToolAuthorization.Denied("Tool is planned and not yet executable.")
         }
         if (tool.risk == ToolRisk.READ_ONLY) {
-            return ToolAuthorization.Allowed
+            return@synchronized ToolAuthorization.Allowed
         }
         val key = tool.id to target?.trim()?.lowercase()
-        return if (approvedToolCalls.remove(key)) {
+        if (approvedToolCalls.remove(key)) {
             ToolAuthorization.Allowed
         } else {
             ToolAuthorization.NeedsApproval(toolId = tool.id, target = target)
         }
     }
 
-    fun approveToolCall(toolId: String, target: String?): Boolean {
-        if (status != EngagementStatus.APPROVED) return false
-        if (target.isNullOrBlank()) return false
-        if (!scope.isInScope(target)) return false
+    fun approveToolCall(toolId: String, target: String?): Boolean = synchronized(lock) {
+        if (status != EngagementStatus.APPROVED) return@synchronized false
+        if (target.isNullOrBlank()) return@synchronized false
+        if (!scope.isInScope(target)) return@synchronized false
         approvedToolCalls += toolId to target.trim().lowercase()
-        return true
+        true
     }
 
     companion object Factory {

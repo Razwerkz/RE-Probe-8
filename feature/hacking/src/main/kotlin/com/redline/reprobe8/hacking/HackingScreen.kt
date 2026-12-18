@@ -31,7 +31,6 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -43,20 +42,17 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import com.redline.reprobe8.agent.engagement.EngagementScope
+import androidx.lifecycle.viewmodel.compose.viewModel
 import com.redline.reprobe8.agent.engagement.EngagementSession
 import com.redline.reprobe8.agent.engagement.EngagementStatus
-import com.redline.reprobe8.agent.engagement.ToolAuthorization
 import com.redline.reprobe8.agent.findings.Finding
 import com.redline.reprobe8.agent.findings.FindingSeverity
 import com.redline.reprobe8.agent.findings.FindingVerificationStatus
 import com.redline.reprobe8.agent.skills.Skill
 import com.redline.reprobe8.agent.skills.SkillCatalog
-import com.redline.reprobe8.agent.skills.SkillParser
 import com.redline.reprobe8.agent.tools.ProbeToolSpec
 import com.redline.reprobe8.agent.tools.ToolRisk
 import com.redline.reprobe8.agent.workspace.CoverageSummary
-import com.redline.reprobe8.agent.workspace.IntentStatus
 import com.redline.reprobe8.agent.workspace.WorkspaceReport
 import com.redline.reprobe8.agent.workspace.WorkspaceSnapshot
 import com.redline.reprobe8.llm.LlmClientApi
@@ -65,22 +61,6 @@ import com.redline.reprobe8.llm.toolRunBlockedReason
 import com.redline.reprobe8.plugin.theme.ReProbeColors
 import com.redline.reprobe8.plugin.ui.ProbeSectionTitle
 import com.redline.reprobe8.plugin.ui.ProbeStatusPill
-import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.CompletableDeferred
-import kotlinx.coroutines.launch
-
-private val SKILL_ASSET_PATHS = listOf(
-    "decepticon-skills/mobile-android.md",
-    "decepticon-skills/iot-ble-gatt.md",
-    "decepticon-skills/recon-mobile-security.md",
-    "decepticon-skills/recon-passive.md",
-    "decepticon-skills/recon-web-api-enumeration.md",
-    "decepticon-skills/reverser-triage.md",
-    "decepticon-skills/reverser-android-malware.md",
-    "decepticon-skills/reverser-firmware.md",
-    "decepticon-skills/shared-finding-protocol.md",
-    "decepticon-skills/shared-opsec.md",
-)
 
 @Composable
 fun HackingScreen(
@@ -89,15 +69,17 @@ fun HackingScreen(
     onSendToInference: (String) -> Unit = {},
 ) {
     val context = LocalContext.current.applicationContext
-    val catalog = remember(context) { loadSkillCatalog(context) }
-    val workspace = remember { EngagementWorkspace() }
-    val toolbox = remember(context, workspace) { AgentToolbox.forDevice(context, workspace) }
-    val registry = toolbox.registry
+    val viewModel: HackingViewModel = viewModel(
+        key = "hacking",
+        factory = HackingViewModel.factory(context = context, client = client),
+    )
+    val state by viewModel.uiState.collectAsStateWithLifecycle()
+    val emptyCatalog = remember { SkillCatalog(emptyList()) }
+    val catalog = state.skillCatalog ?: emptyCatalog
+    val registry = viewModel.registry
     val providerInfo by remember(client) { client.providerInfoFlow() }.collectAsStateWithLifecycle(
         initialValue = client.providerInfo,
     )
-    val agent = remember(client, toolbox) { HackingAgent(client, toolbox) }
-    val scope = rememberCoroutineScope()
 
     var showSkills by rememberSaveable { mutableStateOf(false) }
     var showTools by rememberSaveable { mutableStateOf(false) }
@@ -108,21 +90,20 @@ fun HackingScreen(
     var authorizationRef by rememberSaveable { mutableStateOf("") }
     var confirmed by rememberSaveable { mutableStateOf(false) }
     var engagementError by remember { mutableStateOf<String?>(null) }
-    var session by remember { mutableStateOf<EngagementSession?>(null) }
-    var sessionStatus by remember { mutableStateOf<EngagementStatus?>(null) }
-
     var objective by rememberSaveable { mutableStateOf("") }
-    var agentRunning by remember { mutableStateOf(false) }
-    var agentLogs by remember { mutableStateOf<List<String>>(emptyList()) }
-    var agentResult by remember { mutableStateOf<String?>(null) }
-    var agentError by remember { mutableStateOf<String?>(null) }
-    var workspaceSnapshot by remember { mutableStateOf(WorkspaceSnapshot()) }
-    var retestMessage by remember { mutableStateOf<String?>(null) }
-    var pendingRetest by remember { mutableStateOf<RetestApproval?>(null) }
-    var pendingApproval by remember { mutableStateOf<AgentApprovalRequest?>(null) }
-    var approvalDeferred by remember { mutableStateOf<CompletableDeferred<Boolean>?>(null) }
+
+    val session = state.session
+    val sessionStatus = state.sessionStatus
+    val agentRunning = state.agentRunning
+    val agentLogs = state.agentLogs
+    val agentResult = state.agentResult
+    val agentError = state.agentError
+    val workspaceSnapshot = state.workspaceSnapshot
+    val retestMessage = state.retestMessage
+    val pendingRetest = state.pendingRetest
+    val pendingApproval = state.pendingApproval
     val findings = workspaceSnapshot.findings
-    val coverage = workspace.coverage(session?.scope?.targets.orEmpty())
+    val coverage = viewModel.workspace.coverage(session?.scope?.targets.orEmpty())
     val report = remember(session, workspaceSnapshot) {
         session?.let {
             WorkspaceReport.renderMarkdown(
@@ -130,41 +111,6 @@ fun HackingScreen(
                 authorizationRef = it.scope.authorizationRef,
                 snapshot = workspaceSnapshot,
             )
-        }
-    }
-
-    fun retestCandidate(finding: Finding): RetestApproval? {
-        val activeSession = session ?: return null
-        if ((sessionStatus ?: activeSession.status) != EngagementStatus.APPROVED) return null
-        val evidence = finding.evidence.lastOrNull {
-            it.toolId != null && it.toolId != FINDING_RECORD_TOOL_ID
-        } ?: return null
-        val tool = toolbox.find(evidence.toolId ?: return null) ?: return null
-        val target = tool.targetArgument?.let { evidence.arguments[it] }
-        return RetestApproval(finding = finding, tool = tool, arguments = evidence.arguments, target = target)
-    }
-
-    fun launchRetest(request: RetestApproval) {
-        if (agentRunning) return
-        val activeSession = session ?: return
-        val candidate = retestCandidate(request.finding) ?: return
-        agentRunning = true
-        retestMessage = "Retesting ${request.finding.id}…"
-        scope.launch {
-            val result = try {
-                candidate.tool.execute(candidate.arguments)
-            } catch (error: Exception) {
-                "Tool failed: ${error.message ?: error::class.simpleName}"
-            }
-            workspace.recordRetest(
-                findingId = request.finding.id,
-                toolId = candidate.tool.spec.id,
-                arguments = candidate.arguments,
-                result = result,
-            )
-            workspaceSnapshot = workspace.snapshot()
-            retestMessage = "Retest ${request.finding.id}: ${result.lineSequence().firstOrNull()?.take(180).orEmpty()}"
-            agentRunning = false
         }
     }
 
@@ -314,25 +260,10 @@ fun HackingScreen(
                     Spacer(Modifier.height(8.dp))
                     Button(
                         onClick = {
-                            val targets = targetInput.split(',').map { it.trim() }.filter { it.isNotEmpty() }
-                            val created = EngagementSession.create(
-                                EngagementScope(
-                                    targets = targets,
-                                    authorizationRef = authorizationRef.trim(),
-                                ),
-                            )
-                            if (created == null) {
-                                engagementError = "At least one target and an authorization reference are required."
+                            if (viewModel.createEngagement(targetInput, authorizationRef)) {
+                                engagementError = null
                             } else {
-                                created.submitForApproval()
-                                session = created
-                                sessionStatus = created.status
-                                agentError = null
-                                agentLogs = emptyList()
-                                agentResult = null
-                                workspace.clear()
-                                workspaceSnapshot = workspace.snapshot()
-                                retestMessage = null
+                                engagementError = "At least one target and an authorization reference are required."
                             }
                         },
                         enabled = confirmed && !agentRunning,
@@ -348,28 +279,14 @@ fun HackingScreen(
                         session = activeSession,
                         status = sessionStatus,
                         approveEnabled = !agentRunning,
-                        onApprove = {
-                            activeSession.approve()
-                            sessionStatus = activeSession.status
-                        },
-                        onAbort = {
-                            activeSession.abort()
-                            sessionStatus = activeSession.status
-                            approvalDeferred?.complete(false)
-                        },
+                        onApprove = { viewModel.approveEngagement() },
+                        onAbort = { viewModel.abortEngagement() },
                         onNewEngagement = {
-                            session = null
-                            sessionStatus = null
+                            viewModel.newEngagement()
                             targetInput = ""
                             authorizationRef = ""
                             confirmed = false
                             engagementError = null
-                            agentError = null
-                            agentLogs = emptyList()
-                            agentResult = null
-                            workspace.clear()
-                            workspaceSnapshot = workspace.snapshot()
-                            retestMessage = null
                         },
                     )
                 }
@@ -418,7 +335,7 @@ fun HackingScreen(
                         value = objective,
                         onValueChange = {
                             objective = it
-                            agentError = null
+                            viewModel.clearAgentError()
                         },
                         modifier = Modifier.fillMaxWidth(),
                         minLines = 2,
@@ -436,49 +353,7 @@ fun HackingScreen(
                     }
                     Spacer(Modifier.height(8.dp))
                     Button(
-                        onClick = {
-                            when {
-                                providerInfo.toolRunBlockedReason != null ->
-                                    agentError = providerInfo.toolRunBlockedReason
-
-                                objective.isBlank() -> agentError = "Enter a goal."
-                                agentRunning -> Unit
-                                else -> {
-                                    agentRunning = true
-                                    agentLogs = emptyList()
-                                    agentResult = null
-                                    agentError = null
-                                    scope.launch {
-                                        try {
-                                            val result = agent.run(
-                                                session = activeSession,
-                                                objective = objective.trim(),
-                                                onLog = { line -> agentLogs = agentLogs + line },
-                                                requestApproval = { request ->
-                                                    val deferred = CompletableDeferred<Boolean>()
-                                                    pendingApproval = request
-                                                    approvalDeferred = deferred
-                                                    try {
-                                                        deferred.await()
-                                                    } finally {
-                                                        pendingApproval = null
-                                                        approvalDeferred = null
-                                                    }
-                                                },
-                                            )
-                                            agentResult = result
-                                        } catch (error: CancellationException) {
-                                            throw error
-                                        } catch (error: Exception) {
-                                            agentError = "Agent failed: ${error.message ?: error::class.simpleName}"
-                                        } finally {
-                                            workspaceSnapshot = workspace.snapshot()
-                                            agentRunning = false
-                                        }
-                                    }
-                                }
-                            }
-                        },
+                        onClick = { viewModel.runAgent(objective) },
                         enabled = !agentRunning && providerInfo.toolRunBlockedReason == null,
                     ) {
                         Text(
@@ -503,7 +378,7 @@ fun HackingScreen(
                                 )
                                 Spacer(Modifier.height(4.dp))
                                 Text(
-                                    text = agentResult ?: "",
+                                    text = agentResult.orEmpty(),
                                     style = MaterialTheme.typography.bodySmall,
                                     color = ReProbeColors.TextPrimary,
                                 )
@@ -665,20 +540,11 @@ fun HackingScreen(
             }
         } else {
             findings.forEach { finding ->
-                val candidate = retestCandidate(finding)
+                val candidate = viewModel.retestCandidate(finding)
                 FindingCard(
                     finding = finding,
-                    onRetest = candidate?.let { request ->
-                        {
-                            val activeSession = session
-                            if (activeSession != null) {
-                                when (val authorization = activeSession.authorizeTool(request.tool.spec, request.target)) {
-                                    is ToolAuthorization.Allowed -> launchRetest(request)
-                                    is ToolAuthorization.NeedsApproval -> pendingRetest = request
-                                    is ToolAuthorization.Denied -> retestMessage = "Retest denied: ${authorization.reason}"
-                                }
-                            }
-                        }
+                    onRetest = candidate?.let {
+                        { viewModel.onRetestRequested(finding) }
                     },
                 )
                 Spacer(Modifier.height(8.dp))
@@ -724,7 +590,7 @@ fun HackingScreen(
 
     pendingRetest?.let { request ->
         AlertDialog(
-            onDismissRequest = { pendingRetest = null },
+            onDismissRequest = { viewModel.dismissPendingRetest() },
             title = {
                 Text(
                     text = "APPROVE RETEST",
@@ -765,24 +631,13 @@ fun HackingScreen(
             },
             confirmButton = {
                 TextButton(
-                    onClick = {
-                        val activeSession = session
-                        pendingRetest = null
-                        val approved = activeSession != null &&
-                            activeSession.approveToolCall(request.tool.spec.id, request.target) &&
-                            activeSession.authorizeTool(request.tool.spec, request.target) is ToolAuthorization.Allowed
-                        if (approved) {
-                            launchRetest(request)
-                        } else {
-                            retestMessage = "Retest approval could not be recorded."
-                        }
-                    },
+                    onClick = { viewModel.approvePendingRetest() },
                 ) {
                     Text("APPROVE ONCE", style = MaterialTheme.typography.labelSmall)
                 }
             },
             dismissButton = {
-                TextButton(onClick = { pendingRetest = null }) {
+                TextButton(onClick = { viewModel.dismissPendingRetest() }) {
                     Text("CANCEL", style = MaterialTheme.typography.labelSmall)
                 }
             },
@@ -791,7 +646,7 @@ fun HackingScreen(
 
     pendingApproval?.let { request ->
         AlertDialog(
-            onDismissRequest = { approvalDeferred?.complete(false) },
+            onDismissRequest = { viewModel.resolvePendingApproval(false) },
             title = {
                 Text(
                     text = "APPROVE ACTIVE TOOL CALL",
@@ -836,27 +691,17 @@ fun HackingScreen(
                 }
             },
             confirmButton = {
-                TextButton(onClick = { approvalDeferred?.complete(true) }) {
+                TextButton(onClick = { viewModel.resolvePendingApproval(true) }) {
                     Text("APPROVE ONCE", style = MaterialTheme.typography.labelSmall)
                 }
             },
             dismissButton = {
-                TextButton(onClick = { approvalDeferred?.complete(false) }) {
+                TextButton(onClick = { viewModel.resolvePendingApproval(false) }) {
                     Text("REJECT", style = MaterialTheme.typography.labelSmall)
                 }
             },
         )
     }
-}
-
-private fun loadSkillCatalog(context: Context): SkillCatalog {
-    val skills = SKILL_ASSET_PATHS.mapNotNull { path ->
-        val markdown = runCatching {
-            context.assets.open(path).bufferedReader().use { it.readText() }
-        }.getOrNull() ?: return@mapNotNull null
-        SkillParser.parse(path, markdown)
-    }
-    return SkillCatalog(skills)
 }
 
 @Composable
@@ -897,13 +742,6 @@ private fun ToolsBrowserDialog(
         },
     )
 }
-
-private data class RetestApproval(
-    val finding: Finding,
-    val tool: AgentTool,
-    val arguments: Map<String, String>,
-    val target: String?,
-)
 
 @Composable
 private fun WorkspaceDialog(

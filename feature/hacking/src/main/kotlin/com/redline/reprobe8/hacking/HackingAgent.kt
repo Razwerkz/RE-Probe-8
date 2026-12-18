@@ -340,7 +340,8 @@ class HackingAgent(
         append("Each tool call is tracked as an intent and its result becomes evidence and a fact. ")
         append("Use finding.record after collecting tool evidence to persist any evidence-backed finding. ")
         append("Only target hosts, addresses or devices within the approved scope. ")
-        append("net.tcp_probe and ble.gatt are active tools and require explicit operator approval per call. ")
+        append("Active tools that require explicit operator approval per call: ")
+        append("net.tcp_probe, net.http_probe, net.banner_probe, net.tls_probe, net.port_inventory, ble.gatt. ")
         append("Keep reasoning short and finish with a concise technical summary of observed results. ")
         append("Do not claim a result that no tool returned.")
     }
