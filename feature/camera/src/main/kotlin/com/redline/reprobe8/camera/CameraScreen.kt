@@ -2,6 +2,7 @@ package com.redline.reprobe8.camera
 
 import android.content.Context
 import android.content.pm.PackageManager
+import android.os.Build
 import android.os.SystemClock
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -153,6 +154,14 @@ fun CameraScreen(
                 PackageManager.PERMISSION_GRANTED,
         )
     }
+    var localNetworkGranted by remember {
+        mutableStateOf(
+            Build.VERSION.SDK_INT < 37 ||
+                ContextCompat.checkSelfPermission(context, DeclaredPermissions.ACCESS_LOCAL_NETWORK) ==
+                PackageManager.PERMISSION_GRANTED,
+        )
+    }
+    var localNetworkPermissionAsked by rememberSaveable { mutableStateOf(false) }
     var connectedWifi by remember { mutableStateOf<ConnectedWifiStatus?>(null) }
     var wifiMessage by remember { mutableStateOf<String?>(null) }
     var clearArPinsNonce by remember { mutableIntStateOf(0) }
@@ -162,6 +171,24 @@ fun CameraScreen(
         ActivityResultContracts.RequestPermission(),
     ) { granted ->
         locationGranted = granted
+    }
+    val localNetworkLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission(),
+    ) { granted ->
+        localNetworkGranted = granted
+    }
+
+    LaunchedEffect(mode, locationGranted, localNetworkGranted) {
+        if (
+            mode == CameraMode.WIFI_AR &&
+            locationGranted &&
+            Build.VERSION.SDK_INT >= 37 &&
+            !localNetworkGranted &&
+            !localNetworkPermissionAsked
+        ) {
+            localNetworkPermissionAsked = true
+            localNetworkLauncher.launch(DeclaredPermissions.ACCESS_LOCAL_NETWORK)
+        }
     }
 
     LaunchedEffect(mode, locationGranted) {
@@ -427,7 +454,13 @@ fun CameraScreen(
                         wifiStatus = connectedWifi,
                         wifiMessage = wifiMessage,
                         locationGranted = locationGranted,
+                        localNetworkPermissionNeeded = locationGranted &&
+                            Build.VERSION.SDK_INT >= 37 &&
+                            !localNetworkGranted,
                         onGrantLocation = { locationLauncher.launch(DeclaredPermissions.ACCESS_FINE_LOCATION) },
+                        onGrantLocalNetwork = {
+                            localNetworkLauncher.launch(DeclaredPermissions.ACCESS_LOCAL_NETWORK)
+                        },
                         onClearPins = { clearArPinsNonce++ },
                         onSendToInference = onSendToInference,
                     )
@@ -617,7 +650,13 @@ fun CameraScreen(
             wifiStatus = connectedWifi,
             wifiMessage = wifiMessage,
             locationGranted = locationGranted,
+            localNetworkPermissionNeeded = locationGranted &&
+                Build.VERSION.SDK_INT >= 37 &&
+                !localNetworkGranted,
             onGrantLocation = { locationLauncher.launch(DeclaredPermissions.ACCESS_FINE_LOCATION) },
+            onGrantLocalNetwork = {
+                localNetworkLauncher.launch(DeclaredPermissions.ACCESS_LOCAL_NETWORK)
+            },
             onClearPins = { clearArPinsNonce++ },
             onSendToInference = onSendToInference,
         )
@@ -727,7 +766,9 @@ private fun CameraModeControls(
     wifiStatus: ConnectedWifiStatus?,
     wifiMessage: String?,
     locationGranted: Boolean,
+    localNetworkPermissionNeeded: Boolean,
     onGrantLocation: () -> Unit,
+    onGrantLocalNetwork: () -> Unit,
     onClearPins: () -> Unit,
     onSendToInference: (String) -> Unit,
 ) {
@@ -838,6 +879,21 @@ private fun CameraModeControls(
                     style = MaterialTheme.typography.labelSmall,
                     color = ReProbeColors.Danger,
                 )
+            }
+            if (locationGranted && localNetworkPermissionNeeded) {
+                Spacer(Modifier.height(4.dp))
+                Text(
+                    text = "Local network permission is denied; gateway latency is unavailable. RSSI still works.",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = ReProbeColors.Warning,
+                )
+                TextButton(onClick = onGrantLocalNetwork) {
+                    Text(
+                        text = "GRANT LOCAL NETWORK FOR LATENCY",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = ReProbeColors.Crimson,
+                    )
+                }
             }
             Spacer(Modifier.height(4.dp))
             TextButton(onClick = onClearPins) {

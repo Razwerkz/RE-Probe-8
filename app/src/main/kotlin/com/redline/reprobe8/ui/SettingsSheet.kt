@@ -55,6 +55,7 @@ fun SettingsSheet(
     onDownloadNano: () -> Unit,
     onRefreshNano: () -> Unit,
     tetherRunning: Boolean,
+    tetherToggleInProgress: Boolean = false,
     tetherError: String? = null,
     onDismiss: () -> Unit,
     onSave: (String) -> Unit,
@@ -299,9 +300,13 @@ fun SettingsSheet(
                     )
                 }
                 Spacer(Modifier.padding(horizontal = 4.dp))
-                Button(onClick = onToggleTethering) {
+                Button(onClick = onToggleTethering, enabled = !tetherToggleInProgress) {
                     Text(
-                        text = if (tetherRunning) "STOP" else "START",
+                        text = when {
+                            tetherToggleInProgress -> "…"
+                            tetherRunning -> "STOP"
+                            else -> "START"
+                        },
                         style = MaterialTheme.typography.labelMedium,
                         color = Color.White,
                     )

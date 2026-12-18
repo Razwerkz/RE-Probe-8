@@ -130,20 +130,28 @@ object ContextTrimmer {
             return TrimPlan(systemMessages, systemIndices.toSet(), allIndices - systemIndices.toSet())
         }
 
-        // Fit remaining groups newest-first. Pinned groups are protected from
-        // whole-group removal above, but they still have to fit the model's
-        // hard context budget. Oversized groups drop oldest atomic
-        // tool-call/tool-reply sub-groups and truncate content cleanly while
-        // keeping the user turn.
-        val fitted = mutableListOf<IndexedMessage>()
-        for (groupIndex in keptGroupIndices.asReversed()) {
+        // Fit pinned groups first so an oversized newest turn cannot evict
+        // them, then fit unpinned groups newest-first with the remaining
+        // budget. Pinned groups are capped against the budget too: oversized
+        // groups drop oldest atomic tool-call/tool-reply sub-groups and
+        // truncate content cleanly while keeping the user turn. Output is
+        // reassembled in original chronological order.
+        val fittedByGroup = mutableMapOf<Int, List<IndexedMessage>>()
+        fun fitGroup(groupIndex: Int) {
             val groupMessages = groups[groupIndex].messages
             val fittedGroup = fitGroupIntoBudget(groupMessages, budgetLeft)
             if (fittedGroup.isNotEmpty()) {
-                fitted.addAll(0, fittedGroup)
+                fittedByGroup[groupIndex] = fittedGroup
                 budgetLeft -= estimateTokens(fittedGroup.map { it.message })
             }
         }
+        for (groupIndex in keptGroupIndices.asReversed()) {
+            if (groupIndex in pinnedGroupIndices) fitGroup(groupIndex)
+        }
+        for (groupIndex in keptGroupIndices.asReversed()) {
+            if (groupIndex !in pinnedGroupIndices) fitGroup(groupIndex)
+        }
+        val fitted = keptGroupIndices.flatMap { fittedByGroup[it].orEmpty() }
 
         val included = systemIndices.toSet() + fitted.map { it.index }
         val result = systemMessages + fitted.map { it.message }

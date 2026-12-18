@@ -16,18 +16,21 @@ class TetherController(private val server: TetherServer) {
         val error: String?,
     )
 
+    private val lock = Any()
+
+    @Volatile
     var state: State = State(running = server.isRunning, error = null)
         private set
 
-    fun refresh(): State {
+    fun refresh(): State = synchronized(lock) {
         state = State(
             running = server.isRunning,
             error = if (server.isRunning) null else state.error,
         )
-        return state
+        state
     }
 
-    fun toggle(): State {
+    fun toggle(): State = synchronized(lock) {
         if (server.isRunning) {
             server.stop()
             state = State(running = false, error = null)
@@ -42,6 +45,6 @@ class TetherController(private val server: TetherServer) {
                 )
             }
         }
-        return state
+        state
     }
 }

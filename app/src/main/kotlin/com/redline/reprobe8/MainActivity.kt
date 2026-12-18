@@ -193,6 +193,7 @@ fun ReProbeApp(isUnfolded: Boolean) {
     }
     val tetherController = remember(tetherServer) { TetherController(tetherServer) }
     var tetherState by remember { mutableStateOf(TetherController.State(running = false, error = null)) }
+    var tetherToggleInProgress by remember { mutableStateOf(false) }
     DisposableEffect(tetherServer) {
         onDispose { tetherServer.stop() }
     }
@@ -245,6 +246,7 @@ fun ReProbeApp(isUnfolded: Boolean) {
                 scope.launch { nanoManager.refresh(clearDownloadError = true) }
             },
             tetherRunning = tetherState.running,
+            tetherToggleInProgress = tetherToggleInProgress,
             tetherError = tetherState.error,
             onDismiss = { showSettingsState.value = false },
             onSave = { url ->
@@ -252,8 +254,15 @@ fun ReProbeApp(isUnfolded: Boolean) {
                 showSettingsState.value = false
             },
             onToggleTethering = {
-                scope.launch {
-                    tetherState = toggleTetherOnIo(tetherController)
+                if (!tetherToggleInProgress) {
+                    tetherToggleInProgress = true
+                    scope.launch {
+                        try {
+                            tetherState = toggleTetherOnIo(tetherController)
+                        } finally {
+                            tetherToggleInProgress = false
+                        }
+                    }
                 }
             },
         )

@@ -87,7 +87,10 @@ class AppShellContractTest {
 
         val camera = plugins.first { it.mode == ProbeMode.CAMERA }
         assertEquals(PluginStatus.ACTIVE, camera.status)
-        assertEquals(listOf(DeclaredPermissions.CAMERA), camera.requiredPermissions)
+        assertEquals(
+            listOf(DeclaredPermissions.CAMERA, DeclaredPermissions.ACCESS_LOCAL_NETWORK),
+            camera.requiredPermissions,
+        )
         assertTrue(camera.summary.isNotBlank())
 
         val hacking = plugins.first { it.mode == ProbeMode.HACKING }

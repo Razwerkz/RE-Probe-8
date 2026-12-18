@@ -42,10 +42,17 @@ class WifiSignalModelsTest {
     }
 
     @Test
-    fun `gateway latency probes require local network permission`() {
-        assertEquals("192.168.1.1", gatewayToProbe(hasLocalNetworkPermission = true, gateway = "192.168.1.1"))
-        assertNull(gatewayToProbe(hasLocalNetworkPermission = false, gateway = "192.168.1.1"))
-        assertNull(gatewayToProbe(hasLocalNetworkPermission = true, gateway = null))
+    fun `gateway latency probes require local network permission on API 37 only`() {
+        assertEquals(
+            "192.168.1.1",
+            gatewayToProbe(sdkInt = 36, hasLocalNetworkPermission = false, gateway = "192.168.1.1"),
+        )
+        assertEquals(
+            "192.168.1.1",
+            gatewayToProbe(sdkInt = 37, hasLocalNetworkPermission = true, gateway = "192.168.1.1"),
+        )
+        assertNull(gatewayToProbe(sdkInt = 37, hasLocalNetworkPermission = false, gateway = "192.168.1.1"))
+        assertNull(gatewayToProbe(sdkInt = 36, hasLocalNetworkPermission = true, gateway = null))
     }
 
     @Test

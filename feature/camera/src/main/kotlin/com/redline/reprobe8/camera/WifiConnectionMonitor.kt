@@ -3,6 +3,7 @@ package com.redline.reprobe8.camera
 import android.content.Context
 import android.content.pm.PackageManager
 import android.net.wifi.WifiManager
+import android.os.Build
 import androidx.core.content.ContextCompat
 import com.redline.reprobe8.plugin.DeclaredPermissions
 import java.io.IOException
@@ -13,8 +14,11 @@ import java.net.SocketTimeoutException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
-internal fun gatewayToProbe(hasLocalNetworkPermission: Boolean, gateway: String?): String? =
-    if (hasLocalNetworkPermission) gateway else null
+internal fun gatewayToProbe(
+    sdkInt: Int,
+    hasLocalNetworkPermission: Boolean,
+    gateway: String?,
+): String? = if (sdkInt < 37 || hasLocalNetworkPermission) gateway else null
 
 @Suppress("DEPRECATION")
 class WifiConnectionMonitor(context: Context) {
@@ -32,11 +36,16 @@ class WifiConnectionMonitor(context: Context) {
             }
             val bssid = info.bssid?.trim().orEmpty().ifBlank { "unknown" }
             val gateway = manager.dhcpInfo?.gateway?.let(WifiSignalAr::ipv4FromDhcpInt)
-            val localNetworkGranted = ContextCompat.checkSelfPermission(
-                appContext,
-                DeclaredPermissions.ACCESS_LOCAL_NETWORK,
-            ) == PackageManager.PERMISSION_GRANTED
-            val latencyMs = gatewayToProbe(localNetworkGranted, gateway)?.let { measureGatewayLatency(it) }
+            val localNetworkGranted = if (Build.VERSION.SDK_INT >= 37) {
+                ContextCompat.checkSelfPermission(
+                    appContext,
+                    DeclaredPermissions.ACCESS_LOCAL_NETWORK,
+                ) == PackageManager.PERMISSION_GRANTED
+            } else {
+                true
+            }
+            val latencyMs = gatewayToProbe(Build.VERSION.SDK_INT, localNetworkGranted, gateway)
+                ?.let { measureGatewayLatency(it) }
             WifiConnectionOutcome.Success(
                 ConnectedWifiStatus(
                     ssid = ssid,

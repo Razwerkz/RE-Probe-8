@@ -12,7 +12,7 @@ class CameraPlugin : ProbePlugin {
     override val summary: String =
         "Camera probes: viewfinder, OCR/barcode, NV low-light boost and auto Wi-Fi AR signal snapshots."
     override val requiredPermissions: List<String> =
-        listOf(DeclaredPermissions.CAMERA)
+        listOf(DeclaredPermissions.CAMERA, DeclaredPermissions.ACCESS_LOCAL_NETWORK)
 
     @Composable
     override fun Content(onSendToInference: (String) -> Unit) {

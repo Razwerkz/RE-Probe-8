@@ -220,6 +220,42 @@ class ContextTrimmerTest {
     }
 
     @Test
+    fun `pinned older group survives an oversized newest group within budget`() {
+        val system = ChatMessage.system("sys")
+        val pinnedUser = ChatMessage.user("pinned:" + "p".repeat(1000))
+        val newestUser = ChatMessage.user("newest:" + "n".repeat(8000))
+        val history = listOf(
+            system,
+            pinnedUser,
+            ChatMessage.assistant("pinned answer"),
+            newestUser,
+            ChatMessage.assistant("newest answer"),
+        )
+        val budget = 800
+
+        val plan = ContextTrimmer.trimWithPlan(
+            history,
+            "gemma-4-E4B-it-Q4_0",
+            budgetTokens = budget,
+            pinnedIndices = setOf(1),
+        )
+
+        assertTrue(
+            "pinned older turn must survive",
+            plan.messages.any { it.role == ChatMessage.ROLE_USER && it.content.startsWith("pinned:") },
+        )
+        assertTrue(1 in plan.includedIndices)
+        assertTrue(
+            "newest turn should also be preserved when truncation fits",
+            plan.messages.any { it.role == ChatMessage.ROLE_USER && it.content.startsWith("newest:") },
+        )
+        assertTrue(ContextTrimmer.estimateTokens(plan.messages) <= budget)
+        assertEquals(system, plan.messages.first())
+        assertEquals(history.indices.toSet(), plan.includedIndices + plan.trimmedIndices)
+        assertTrue(plan.includedIndices.intersect(plan.trimmedIndices).isEmpty())
+    }
+
+    @Test
     fun `pinned groups are capped to the token budget`() {
         val system = ChatMessage.system("sys")
         val history = listOf(system) + (0 until 3).flatMap { i ->
