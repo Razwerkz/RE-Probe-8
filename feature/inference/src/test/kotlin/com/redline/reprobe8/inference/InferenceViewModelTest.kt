@@ -9,6 +9,7 @@ import com.redline.reprobe8.llm.GEMINI_NANO_MODEL_ID
 import com.redline.reprobe8.llm.LlmClientApi
 import com.redline.reprobe8.llm.LOCAL_LLM_PROVIDER_INFO
 import com.redline.reprobe8.llm.LlmModel
+import com.redline.reprobe8.llm.LlmProviderAvailability
 import com.redline.reprobe8.llm.LlmProviderInfo
 import com.redline.reprobe8.llm.ModelLoadStatus
 import com.redline.reprobe8.llm.ServerStatus
@@ -36,6 +37,7 @@ import kotlinx.coroutines.test.setMain
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
@@ -694,6 +696,159 @@ class InferenceViewModelTest {
         assertEquals(1, client.requests.size)
         assertEquals(2, viewModel.uiState.value.messages.size)
     }
+
+    @Test
+    fun `regenerateAssistant prunes metadata for removed messages but keeps surviving ids`() =
+        runTest(testDispatcher) {
+            var call = 0
+            val client = FakeLlmClient().apply {
+                streamFactory = {
+                    call += 1
+                    flowOf(
+                        ChatStreamEvent.ContentDelta("answer$call"),
+                        ChatStreamEvent.Completed(
+                            finishReason = "stop",
+                            contentChars = 8,
+                            reasoningChars = 0,
+                            truncated = false,
+                        ),
+                    )
+                }
+            }
+            val viewModel = InferenceViewModel(client)
+            advanceUntilIdle()
+            viewModel.sendMessage("first")
+            advanceUntilIdle()
+            viewModel.sendMessage("second")
+            advanceUntilIdle()
+            val messages = viewModel.uiState.value.messages
+            val firstUser = messages[0]
+            val firstAssistant = messages[1]
+            val secondUser = messages[2]
+            val secondAssistant = messages[3]
+
+            viewModel.togglePinned(firstUser.id)
+            viewModel.toggleMessageReasoning(firstUser.id)
+            viewModel.togglePinned(firstAssistant.id)
+            viewModel.removeFromContext(secondUser.id)
+            viewModel.toggleMessageReasoning(secondAssistant.id)
+
+            viewModel.regenerateAssistant(firstAssistant.id)
+            advanceUntilIdle()
+
+            val state = viewModel.uiState.value
+            assertEquals(2, state.messages.size)
+            assertEquals("answer3", state.messages[1].content)
+            assertEquals(setOf(firstUser.id), state.pinnedMessageIds)
+            assertTrue(state.excludedMessageIds.isEmpty())
+            assertEquals(setOf(firstUser.id), state.reasoningExpandedById.keys)
+        }
+
+    @Test
+    fun `retryTruncated prunes metadata for replaced truncated assistant`() =
+        runTest(testDispatcher) {
+            var call = 0
+            val client = FakeLlmClient().apply {
+                streamFactory = {
+                    call += 1
+                    if (call == 1) {
+                        flowOf(
+                            ChatStreamEvent.ReasoningDelta("thinking..."),
+                            ChatStreamEvent.Completed(
+                                finishReason = "length",
+                                contentChars = 0,
+                                reasoningChars = 11,
+                                truncated = true,
+                                suggestedMaxTokens = 1024,
+                            ),
+                        )
+                    } else {
+                        flowOf(
+                            ChatStreamEvent.ContentDelta("Final answer"),
+                            ChatStreamEvent.Completed(
+                                finishReason = "stop",
+                                contentChars = 12,
+                                reasoningChars = 0,
+                                truncated = false,
+                            ),
+                        )
+                    }
+                }
+            }
+            val viewModel = InferenceViewModel(client)
+            advanceUntilIdle()
+            viewModel.sendMessage("Solve")
+            advanceUntilIdle()
+            val messages = viewModel.uiState.value.messages
+            val user = messages[0]
+            val truncatedAssistant = messages[1]
+            viewModel.togglePinned(user.id)
+            viewModel.removeFromContext(truncatedAssistant.id)
+            viewModel.toggleMessageReasoning(truncatedAssistant.id)
+
+            viewModel.retryTruncated()
+            advanceUntilIdle()
+
+            val state = viewModel.uiState.value
+            assertEquals(2, state.messages.size)
+            assertEquals("Final answer", state.messages.last().content)
+            assertEquals(setOf(user.id), state.pinnedMessageIds)
+            assertTrue(state.excludedMessageIds.isEmpty())
+            assertTrue(state.reasoningExpandedById.isEmpty())
+        }
+
+    @Test
+    fun `editAndResend prunes stale metadata and re-includes edited user message`() =
+        runTest(testDispatcher) {
+            var call = 0
+            val client = FakeLlmClient().apply {
+                streamFactory = {
+                    call += 1
+                    flowOf(
+                        ChatStreamEvent.ContentDelta("answer$call"),
+                        ChatStreamEvent.Completed(
+                            finishReason = "stop",
+                            contentChars = 8,
+                            reasoningChars = 0,
+                            truncated = false,
+                        ),
+                    )
+                }
+            }
+            val viewModel = InferenceViewModel(client)
+            advanceUntilIdle()
+            viewModel.sendMessage("first")
+            advanceUntilIdle()
+            viewModel.sendMessage("second")
+            advanceUntilIdle()
+            val messages = viewModel.uiState.value.messages
+            val firstUser = messages[0]
+            val firstAssistant = messages[1]
+            val secondUser = messages[2]
+            val secondAssistant = messages[3]
+
+            viewModel.removeFromContext(firstUser.id)
+            viewModel.removeFromContext(firstAssistant.id)
+            viewModel.togglePinned(secondUser.id)
+            viewModel.togglePinned(secondAssistant.id)
+            viewModel.toggleMessageReasoning(secondAssistant.id)
+
+            viewModel.editAndResend(firstUser.id, "edited first")
+            advanceUntilIdle()
+
+            val state = viewModel.uiState.value
+            assertEquals(2, state.messages.size)
+            assertEquals("edited first", state.messages[0].content)
+            assertTrue(state.pinnedMessageIds.isEmpty())
+            assertTrue(state.excludedMessageIds.isEmpty())
+            assertTrue(state.reasoningExpandedById.isEmpty())
+            val request = client.requests.last()
+            assertEquals(
+                listOf("edited first"),
+                request.messages.filter { it.role == ChatMessage.ROLE_USER }.map { it.content },
+            )
+            assertTrue(request.messages.none { it.content == "answer1" || it.content == "answer2" })
+        }
 
     @Test
     fun `edit and resend updates user message drops later turns and resends`() = runTest(testDispatcher) {
@@ -1444,6 +1599,88 @@ class InferenceViewModelTest {
         } finally {
             file.delete()
         }
+    }
+
+    @Test
+    fun `pending attachment contributes to context budget warning before send`() = runTest(testDispatcher) {
+        val viewModel = InferenceViewModel(FakeLlmClient())
+        advanceUntilIdle()
+        viewModel.selectModel("gemma-4-E4B-it-Q4_0")
+        assertEquals(ContextBudgetSeverity.OK, viewModel.uiState.value.contextBudgetStatus.severity)
+
+        viewModel.attachTextFile("large.txt", "a".repeat(MAX_ATTACHMENT_BYTES).toByteArray())
+
+        val state = viewModel.uiState.value
+        assertTrue(state.messages.isEmpty())
+        assertNotNull(state.pendingAttachment)
+        val status = state.contextBudgetStatus
+        assertEquals(ContextBudgetSeverity.EXCEEDED, status.severity)
+        assertTrue(status.message.orEmpty().contains("CONTEXT BUDGET EXCEEDED"))
+    }
+
+    @Test
+    fun `new session resets system prompt preset and custom prompt`() = runTest(testDispatcher) {
+        val viewModel = InferenceViewModel(FakeLlmClient())
+        advanceUntilIdle()
+        viewModel.setSystemPromptPreset("report")
+        viewModel.setCustomSystemPrompt("Custom prompt")
+        assertEquals("report", viewModel.uiState.value.systemPromptPresetId)
+        assertEquals("Custom prompt", viewModel.uiState.value.customSystemPrompt)
+
+        viewModel.newSession()
+
+        val state = viewModel.uiState.value
+        assertEquals(DEFAULT_SYSTEM_PROMPT_PRESET_ID, state.systemPromptPresetId)
+        assertEquals("", state.customSystemPrompt)
+        assertEquals(INFERENCE_SYSTEM_PROMPT, state.effectiveSystemPrompt)
+    }
+
+    @Test
+    fun `clearing composer clears pending source label`() = runTest(testDispatcher) {
+        val channel = Channel<ChatStreamEvent>(Channel.UNLIMITED)
+        val client = FakeLlmClient().apply { streamFactory = { channel.receiveAsFlow() } }
+        val viewModel = InferenceViewModel(client)
+        advanceUntilIdle()
+        viewModel.sendMessage("first")
+        runCurrent()
+        viewModel.consumeInitialPrompt("queued report", "Network probe")
+        assertEquals("Network probe", viewModel.uiState.value.pendingSourceLabel)
+
+        viewModel.updateInput("edited")
+        assertEquals("Network probe", viewModel.uiState.value.pendingSourceLabel)
+        viewModel.updateInput("")
+        assertNull(viewModel.uiState.value.pendingSourceLabel)
+
+        viewModel.stopGeneration()
+        channel.close()
+        advanceUntilIdle()
+    }
+
+    @Test
+    fun `nano availability updates model load status`() = runTest(testDispatcher) {
+        val nano = LlmProviderInfo(
+            id = "gemini-nano",
+            label = "Gemini Nano (AICore)",
+            activeModelId = GEMINI_NANO_MODEL_ID,
+            contextLimitTokens = 4096,
+            toolCallingSupported = true,
+            availability = LlmProviderAvailability.AVAILABLE,
+        )
+        val providerFlow = MutableStateFlow<LlmProviderInfo>(LOCAL_LLM_PROVIDER_INFO)
+        val client = FakeLlmClient().apply { this.providerFlow = providerFlow }
+        val viewModel = InferenceViewModel(client)
+        advanceUntilIdle()
+
+        providerFlow.value = nano.copy(availability = LlmProviderAvailability.UNAVAILABLE)
+        advanceUntilIdle()
+        var state = viewModel.uiState.value
+        assertEquals(listOf(GEMINI_NANO_MODEL_ID), state.models.map { it.id })
+        assertEquals(ModelLoadStatus.UNLOADED, state.selectedModel.status)
+
+        providerFlow.value = nano
+        advanceUntilIdle()
+        state = viewModel.uiState.value
+        assertEquals(ModelLoadStatus.LOADED, state.selectedModel.status)
     }
 
     @Test

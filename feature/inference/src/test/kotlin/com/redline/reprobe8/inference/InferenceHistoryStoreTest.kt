@@ -219,6 +219,35 @@ class InferenceHistoryStoreTest {
     }
 
     @Test
+    fun `save trims reasoning before truncating content under byte cap`() {
+        val store = store(maxBytes = 2_000, maxSessions = 10)
+        val big = StoredInferenceSession(
+            id = "big",
+            title = "Big",
+            createdAt = 1L,
+            updatedAt = 2L,
+            messages = listOf(
+                StoredChatMessage(
+                    id = 1L,
+                    role = "ASSISTANT",
+                    content = "Final answer",
+                    reasoning = "r".repeat(5_000),
+                ),
+            ),
+        )
+
+        val saved = store.save(listOf(big))
+
+        assertTrue(saved.isNotEmpty())
+        val message = saved.single().messages.single()
+        assertTrue("long reasoning should be trimmed first", message.reasoning.length < 5_000)
+        assertEquals("Final answer", message.content)
+        val file = File(tempFolder.root, "inference_history.json")
+        assertTrue("file size ${file.length()} should be within cap", file.length() <= 2_000)
+        assertNull(store.load().issue)
+    }
+
+    @Test
     fun `auto session title uses first user line and falls back sensibly`() {
         val titled = autoSessionTitle(
             listOf(ChatUiMessage(id = 1L, role = ChatRole.USER, content = "First user line\nsecond line")),

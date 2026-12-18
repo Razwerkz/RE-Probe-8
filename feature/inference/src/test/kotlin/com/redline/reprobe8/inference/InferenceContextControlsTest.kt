@@ -184,4 +184,13 @@ class InferenceContextControlsTest {
         assertEquals(2, nextSearchMatchPosition(0, 3, forward = false))
         assertEquals(-1, nextSearchMatchPosition(0, 0, forward = true))
     }
+
+    @Test
+    fun `clampSearchMatchPosition keeps position inside a shrinking match list`() {
+        assertEquals(-1, clampSearchMatchPosition(1, 0))
+        assertEquals(-1, clampSearchMatchPosition(-1, 3))
+        assertEquals(0, clampSearchMatchPosition(1, 1))
+        assertEquals(1, clampSearchMatchPosition(1, 3))
+        assertEquals(2, clampSearchMatchPosition(5, 3))
+    }
 }

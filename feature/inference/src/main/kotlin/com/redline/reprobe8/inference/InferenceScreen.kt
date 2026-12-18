@@ -216,6 +216,10 @@ fun InferenceScreen(
         )
     }
 
+    LaunchedEffect(searchMatches.size) {
+        currentMatchPosition = clampSearchMatchPosition(currentMatchPosition, searchMatches.size)
+    }
+
     LaunchedEffect(
         displayedMessages.size,
         lastMessage?.content?.length,
@@ -2084,7 +2088,7 @@ internal sealed interface AttachmentReadResult {
 internal fun readAttachment(context: Context, uri: Uri): AttachmentReadResult {
     var queriedName: String? = null
     var declaredSize: Long? = null
-    runCatching {
+    try {
         context.contentResolver.query(
             uri,
             arrayOf(OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE),
@@ -2103,6 +2107,7 @@ internal fun readAttachment(context: Context, uri: Uri): AttachmentReadResult {
                 }
             }
         }
+    } catch (_: Throwable) {
     }
     val name = queriedName?.takeIf { it.isNotBlank() }
         ?: uri.lastPathSegment?.substringAfterLast('/')?.takeIf { it.isNotBlank() }

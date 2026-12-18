@@ -24,21 +24,21 @@ import kotlinx.coroutines.flow.asStateFlow
  * The app shell submits the prompt and selects the Inference mode; the
  * InferencePlugin consumes the relayed value once.
  */
-object InferencePromptRelay {
-    private val _pendingPrompt = MutableStateFlow<String?>(null)
-    val pendingPrompt: StateFlow<String?> = _pendingPrompt.asStateFlow()
+data class PendingInferencePrompt(
+    val prompt: String,
+    val sourceLabel: String? = null,
+)
 
-    private val _pendingSourceLabel = MutableStateFlow<String?>(null)
-    val pendingSourceLabel: StateFlow<String?> = _pendingSourceLabel.asStateFlow()
+object InferencePromptRelay {
+    private val _pendingPrompt = MutableStateFlow<PendingInferencePrompt?>(null)
+    val pendingPrompt: StateFlow<PendingInferencePrompt?> = _pendingPrompt.asStateFlow()
 
     fun submit(prompt: String, sourceLabel: String? = null) {
-        _pendingPrompt.value = prompt
-        _pendingSourceLabel.value = sourceLabel
+        _pendingPrompt.value = PendingInferencePrompt(prompt = prompt, sourceLabel = sourceLabel)
     }
 
     fun consume() {
         _pendingPrompt.value = null
-        _pendingSourceLabel.value = null
     }
 }
 
@@ -62,7 +62,6 @@ class InferencePlugin(
     @Composable
     override fun Content(onSendToInference: (String) -> Unit) {
         val pendingPrompt by InferencePromptRelay.pendingPrompt.collectAsStateWithLifecycle()
-        val pendingSource by InferencePromptRelay.pendingSourceLabel.collectAsStateWithLifecycle()
         val serverStatus by serverStatusFlow.collectAsStateWithLifecycle()
         val providerInfo by providerInfoFlow.collectAsStateWithLifecycle()
         val llmBaseUrl by baseUrlFlow.collectAsStateWithLifecycle()
@@ -81,8 +80,8 @@ class InferencePlugin(
             llmBaseUrl = llmBaseUrl,
             onOpenSettings = onOpenSettings,
             onRetryConnection = onRetryConnection,
-            initialPrompt = pendingPrompt,
-            initialSourceLabel = pendingSource,
+            initialPrompt = pendingPrompt?.prompt,
+            initialSourceLabel = pendingPrompt?.sourceLabel,
             onPromptConsumed = { InferencePromptRelay.consume() },
             onSendToInference = onSendToInference,
             viewModel = viewModel,

@@ -266,3 +266,9 @@ fun nextSearchMatchPosition(
         (currentPosition - 1 + matchCount) % matchCount
     }
 }
+
+fun clampSearchMatchPosition(currentPosition: Int, matchCount: Int): Int {
+    if (matchCount <= 0) return -1
+    if (currentPosition < 0) return -1
+    return currentPosition.coerceAtMost(matchCount - 1)
+}

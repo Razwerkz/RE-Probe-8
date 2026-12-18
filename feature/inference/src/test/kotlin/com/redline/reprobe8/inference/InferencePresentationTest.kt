@@ -43,10 +43,11 @@ class InferencePresentationTest {
         val exceeded = contextBudgetStatus(model, estimatedInputTokens = 3600, maxTokens = 1024)
         assertEquals(ContextBudgetSeverity.EXCEEDED, exceeded.severity)
         assertEquals(4624, exceeded.totalTokens)
-        assertNotNull(exceeded.message)
-        assertTrue(exceeded.message!!.contains("exceeds"))
-        assertTrue(exceeded.message!!.contains("MAX_TOKENS"))
-        assertTrue(exceeded.message!!.contains("shorten", ignoreCase = true))
+        val message = exceeded.message
+        assertNotNull(message)
+        assertTrue(message.orEmpty().contains("exceeds"))
+        assertTrue(message.orEmpty().contains("MAX_TOKENS"))
+        assertTrue(message.orEmpty().contains("shorten", ignoreCase = true))
     }
 
     @Test
@@ -167,6 +168,29 @@ class InferencePresentationTest {
                 ),
             ),
         )
+    }
+
+    @Test
+    fun `prompt relay stores prompt and source label atomically and consumes once`() {
+        try {
+            InferencePromptRelay.consume()
+            InferencePromptRelay.submit("PROBE REPORT", "Network probe")
+            assertEquals(
+                PendingInferencePrompt(prompt = "PROBE REPORT", sourceLabel = "Network probe"),
+                InferencePromptRelay.pendingPrompt.value,
+            )
+
+            InferencePromptRelay.submit("PLAIN PROMPT")
+            assertEquals(
+                PendingInferencePrompt(prompt = "PLAIN PROMPT", sourceLabel = null),
+                InferencePromptRelay.pendingPrompt.value,
+            )
+
+            InferencePromptRelay.consume()
+            assertNull(InferencePromptRelay.pendingPrompt.value)
+        } finally {
+            InferencePromptRelay.consume()
+        }
     }
 
     @Test

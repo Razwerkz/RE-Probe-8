@@ -98,11 +98,12 @@ class InferenceHistoryStore(
         } else {
             File(file.absolutePath + ".bak")
         }
-        runCatching {
+        try {
             if (backup.exists()) backup.delete()
             if (!file.renameTo(backup)) {
                 file.copyTo(backup, overwrite = true)
             }
+        } catch (_: Throwable) {
         }
     }
 
@@ -131,16 +132,28 @@ class InferenceHistoryStore(
                 single.messages.size > 1 -> single.copy(messages = single.messages.drop(1))
                 single.messages.size == 1 -> {
                     val message = single.messages.single()
-                    if (message.content.isEmpty()) {
-                        null
-                    } else {
-                        val excessBytes = payload.toByteArray(Charsets.UTF_8).size - maxBytes
-                        val keep = (message.content.length - excessBytes - 32).coerceAtLeast(0)
-                        val newContent = message.content.take(keep)
-                        if (newContent == message.content) {
-                            null
-                        } else {
-                            single.copy(messages = listOf(message.copy(content = newContent)))
+                    val excessBytes = payload.toByteArray(Charsets.UTF_8).size - maxBytes
+                    when {
+                        message.reasoning.isNotEmpty() -> {
+                            val keep = (message.reasoning.length - excessBytes - 32).coerceAtLeast(0)
+                            val newReasoning = message.reasoning.take(keep)
+                            if (newReasoning == message.reasoning) {
+                                null
+                            } else {
+                                single.copy(messages = listOf(message.copy(reasoning = newReasoning)))
+                            }
+                        }
+
+                        message.content.isEmpty() -> null
+
+                        else -> {
+                            val keep = (message.content.length - excessBytes - 32).coerceAtLeast(0)
+                            val newContent = message.content.take(keep)
+                            if (newContent == message.content) {
+                                null
+                            } else {
+                                single.copy(messages = listOf(message.copy(content = newContent)))
+                            }
                         }
                     }
                 }
@@ -182,10 +195,16 @@ class InferenceHistoryStore(
             file.writeText(payload)
         } catch (error: Throwable) {
             tempFailure?.let { error.addSuppressed(it) }
-            runCatching { temp.delete() }
+            try {
+                temp.delete()
+            } catch (_: Throwable) {
+            }
             throw IOException("Unable to write history file ${file.name}", error)
         }
-        runCatching { temp.delete() }
+        try {
+            temp.delete()
+        } catch (_: Throwable) {
+        }
     }
 
     private companion object {

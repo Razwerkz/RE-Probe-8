@@ -15,7 +15,9 @@ import com.redline.reprobe8.llm.GEMINI_NANO_MODEL_ID
 import com.redline.reprobe8.llm.LOCAL_LLM_PROVIDER_INFO
 import com.redline.reprobe8.llm.LlmClientApi
 import com.redline.reprobe8.llm.LlmModel
+import com.redline.reprobe8.llm.LlmProviderAvailability
 import com.redline.reprobe8.llm.LlmProviderInfo
+import com.redline.reprobe8.llm.ModelLoadStatus
 import com.redline.reprobe8.llm.isGeminiNano
 import com.redline.reprobe8.llm.isBelowRecommendedTokenFloor
 import java.util.UUID
@@ -106,7 +108,19 @@ data class InferenceUiState(
         get() = (estimatedContextTokens.toFloat() / selectedModel.contextLimit.toFloat()).coerceIn(0f, 1f)
 
     val contextBudgetStatus: ContextBudgetStatus
-        get() = contextBudgetStatus(selectedModel, estimatedContextTokens, maxTokens)
+        get() {
+            val pendingContent = buildUserMessageContent(input, pendingAttachment)
+            val pendingTokens = if (pendingContent.isEmpty()) {
+                0
+            } else {
+                ContextTrimmer.estimateMessageTokens(ChatMessage.user(pendingContent))
+            }
+            return contextBudgetStatus(
+                model = selectedModel,
+                estimatedInputTokens = estimatedContextTokens + pendingTokens,
+                maxTokens = maxTokens,
+            )
+        }
 
     fun isReasoningExpanded(messageId: Long): Boolean =
         reasoningExpandedById[messageId] ?: showReasoningByDefault
@@ -117,12 +131,20 @@ internal fun ChatRole.asChatRole(): String = when (this) {
     ChatRole.ASSISTANT -> ChatMessage.ROLE_ASSISTANT
 }
 
+private fun nanoModelLoadStatus(info: LlmProviderInfo): ModelLoadStatus =
+    if (info.availability == LlmProviderAvailability.AVAILABLE) {
+        ModelLoadStatus.LOADED
+    } else {
+        ModelLoadStatus.UNLOADED
+    }
+
 private fun defaultModelsFor(providerInfo: LlmProviderInfo): List<LlmModel> =
     if (providerInfo.isGeminiNano) {
         listOf(
             LlmModel(
                 id = GEMINI_NANO_MODEL_ID,
                 contextLimit = providerInfo.contextLimitTokens.coerceAtLeast(1),
+                status = nanoModelLoadStatus(providerInfo),
                 displayName = providerInfo.label,
             ),
         )
@@ -392,6 +414,8 @@ class InferenceViewModel(
         messages = emptyList(),
         isStreaming = false,
         loadingModelId = null,
+        systemPromptPresetId = DEFAULT_SYSTEM_PROMPT_PRESET_ID,
+        customSystemPrompt = "",
         reasoningExpandedById = emptyMap(),
         pinnedMessageIds = emptySet(),
         excludedMessageIds = emptySet(),
@@ -400,6 +424,15 @@ class InferenceViewModel(
         currentSessionId = null,
         currentSessionTitle = "New session",
     )
+
+    private fun InferenceUiState.withMetadataPrunedToMessages(): InferenceUiState {
+        val survivingIds = messages.map { it.id }.toSet()
+        return copy(
+            pinnedMessageIds = pinnedMessageIds.filter { it in survivingIds }.toSet(),
+            excludedMessageIds = excludedMessageIds.filter { it in survivingIds }.toSet(),
+            reasoningExpandedById = reasoningExpandedById.filterKeys { it in survivingIds },
+        )
+    }
 
     private fun resetConversationState() {
         cancelActiveStream()
@@ -417,22 +450,26 @@ class InferenceViewModel(
         if (current.providerInfo == info) return
         val providerChanged = current.providerInfo.id != info.id ||
             current.providerInfo.isGeminiNano != info.isGeminiNano
-        val limitChanged = current.providerInfo.contextLimitTokens != info.contextLimitTokens
         _uiState.update { state ->
             val updatedModels = when {
-                info.isGeminiNano && (providerChanged || limitChanged) -> {
+                info.isGeminiNano -> {
+                    val status = nanoModelLoadStatus(info)
                     if (providerChanged || state.models.none { it.id == GEMINI_NANO_MODEL_ID }) {
                         listOf(
                             LlmModel(
                                 id = GEMINI_NANO_MODEL_ID,
                                 contextLimit = info.contextLimitTokens.coerceAtLeast(1),
+                                status = status,
                                 displayName = info.label,
                             ),
                         )
                     } else {
                         state.models.map { model ->
                             if (model.id == GEMINI_NANO_MODEL_ID) {
-                                model.copy(contextLimit = info.contextLimitTokens.coerceAtLeast(1))
+                                model.copy(
+                                    contextLimit = info.contextLimitTokens.coerceAtLeast(1),
+                                    status = status,
+                                )
                             } else {
                                 model
                             }
@@ -504,7 +541,12 @@ class InferenceViewModel(
     }
 
     fun updateInput(text: String) {
-        _uiState.update { it.copy(input = text) }
+        _uiState.update { state ->
+            state.copy(
+                input = text,
+                pendingSourceLabel = if (text.isEmpty()) null else state.pendingSourceLabel,
+            )
+        }
     }
 
     fun applyPromptTemplate(template: PromptTemplate) {
@@ -622,13 +664,13 @@ class InferenceViewModel(
 
         val assistantId = nextMessageId++
         val placeholder = newAssistantPlaceholder(assistantId, state)
-        _uiState.update {
-            it.copy(
+        _uiState.update { current ->
+            current.copy(
                 maxTokens = retryMaxTokens,
                 messages = withoutTruncated + placeholder,
                 isStreaming = true,
-                loadingModelId = it.selectedModelId,
-            )
+                loadingModelId = current.selectedModelId,
+            ).withMetadataPrunedToMessages()
         }
         startStream(assistantId)
     }
@@ -657,12 +699,12 @@ class InferenceViewModel(
         val kept = state.messages.take(assistantIndex)
         val newAssistantId = nextMessageId++
         val placeholder = newAssistantPlaceholder(newAssistantId, state)
-        _uiState.update {
-            it.copy(
+        _uiState.update { current ->
+            current.copy(
                 messages = kept + placeholder,
                 isStreaming = true,
-                loadingModelId = it.selectedModelId,
-            )
+                loadingModelId = current.selectedModelId,
+            ).withMetadataPrunedToMessages()
         }
         startStream(newAssistantId)
     }
@@ -678,15 +720,16 @@ class InferenceViewModel(
         val updatedUser = state.messages[userIndex].copy(content = text)
         val newAssistantId = nextMessageId++
         val placeholder = newAssistantPlaceholder(newAssistantId, state)
-        _uiState.update {
-            it.copy(
+        _uiState.update { current ->
+            current.copy(
                 input = "",
                 pendingAttachment = null,
                 attachmentError = null,
                 messages = keptBefore + updatedUser + placeholder,
                 isStreaming = true,
-                loadingModelId = it.selectedModelId,
-            )
+                loadingModelId = current.selectedModelId,
+                excludedMessageIds = current.excludedMessageIds - userMessageId,
+            ).withMetadataPrunedToMessages()
         }
         startStream(newAssistantId)
     }
