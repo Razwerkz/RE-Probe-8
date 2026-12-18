@@ -24,6 +24,15 @@ class NetworkModelsTest {
     }
 
     @Test
+    fun `formats host and port with bare ipv6 addresses bracketed`() {
+        assertEquals("127.0.0.1:8080", formatHostPortText("127.0.0.1", "8080"))
+        assertEquals("example.local:443", formatHostPortText(" example.local ", "443"))
+        assertEquals("[::1]:8080", formatHostPortText("::1", "8080"))
+        assertEquals("[fe80::1]:80", formatHostPortText(" fe80::1 ", "80"))
+        assertEquals("[2001:db8::1]:443", formatHostPortText("[2001:db8::1]", "443"))
+    }
+
+    @Test
     fun `parses ssdp responses with case insensitive headers`() {
         val response = SsdpParser.parse(
             "HTTP/1.1 200 OK\r\n" +

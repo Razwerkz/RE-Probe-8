@@ -2,6 +2,16 @@ package com.redline.reprobe8.network
 
 data class HostPort(val host: String, val port: Int)
 
+fun formatHostPortText(host: String, port: String): String {
+    val trimmedHost = host.trim()
+    val hostPart = if (trimmedHost.contains(':') && !trimmedHost.startsWith("[")) {
+        "[$trimmedHost]"
+    } else {
+        trimmedHost
+    }
+    return "$hostPart:$port"
+}
+
 object NetworkTargetParser {
     fun parseHostPort(text: String, defaultPort: Int = 80): Result<HostPort> {
         val trimmed = text.trim()

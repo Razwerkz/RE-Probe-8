@@ -37,6 +37,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -46,10 +47,12 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.redline.reprobe8.llm.DEFAULT_LLM_BASE_URL
 import com.redline.reprobe8.plugin.theme.ReProbeColors
 import com.redline.reprobe8.plugin.ui.ProbeSectionTitle
 import com.redline.reprobe8.plugin.ui.ProbeStatusPill
 import java.util.Locale
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -58,6 +61,7 @@ import kotlinx.coroutines.withContext
 fun SelfDiagScreen(
     onSendToInference: (String) -> Unit,
     modifier: Modifier = Modifier,
+    llmBaseUrl: String = DEFAULT_LLM_BASE_URL,
 ) {
     val context = LocalContext.current.applicationContext
     val collector = remember(context) { HostTelemetryCollector(context) }
@@ -65,7 +69,7 @@ fun SelfDiagScreen(
     var refreshToken by remember { mutableIntStateOf(0) }
     var copied by remember { mutableStateOf(false) }
     var saveStatus by remember { mutableStateOf<String?>(null) }
-    var pendingSaveReport by remember { mutableStateOf<String?>(null) }
+    var pendingSaveReport by rememberSaveable { mutableStateOf<String?>(null) }
     var serviceChecks by remember { mutableStateOf<List<String>>(emptyList()) }
     var checkingServices by remember { mutableStateOf(false) }
 
@@ -76,6 +80,8 @@ fun SelfDiagScreen(
     ) {
         value = try {
             SelfDiagLoad(telemetry = withContext(Dispatchers.IO) { collector.collect() })
+        } catch (cancelled: CancellationException) {
+            throw cancelled
         } catch (error: Throwable) {
             SelfDiagLoad(error = error.message ?: error::class.simpleName ?: "Telemetry collection failed")
         }
@@ -87,10 +93,12 @@ fun SelfDiagScreen(
         context,
         refreshToken,
     ) {
-        value = runCatching {
+        value = try {
             withContext(Dispatchers.Default) { DeviceSensorSnapshot(context).sample() }
-        }.getOrElse {
-            listOf("Sensor snapshot unavailable: ${it.message ?: it::class.simpleName}")
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (error: Throwable) {
+            listOf("Sensor snapshot unavailable: ${error.message ?: error::class.simpleName}")
         }
     }
     val saveLauncher = rememberLauncherForActivityResult(
@@ -425,7 +433,7 @@ fun SelfDiagScreen(
         Spacer(Modifier.height(16.dp))
         ProbeSectionTitle("LOCAL SERVICE CHECKS", "LOOPBACK HEALTH")
         Text(
-            text = "Checks the default loopback /health endpoints for Inference/REA (:8080) and PC tether (:8090).",
+            text = "Checks the configured inference /health endpoint and PC tether loopback (:8090).",
             style = MaterialTheme.typography.labelSmall,
             color = ReProbeColors.TextSecondary,
         )
@@ -435,7 +443,9 @@ fun SelfDiagScreen(
             onClick = {
                 checkingServices = true
                 scope.launch {
-                    serviceChecks = withContext(Dispatchers.IO) { SelfDiagServiceChecks.check() }
+                    serviceChecks = withContext(Dispatchers.IO) {
+                        SelfDiagServiceChecks.check(llmBaseUrl)
+                    }
                     checkingServices = false
                 }
             },

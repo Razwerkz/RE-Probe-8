@@ -312,6 +312,14 @@ class ReaMcpClientTest {
     }
 
     @Test
+    fun `close shuts down the default okhttp client`() {
+        val client = ReaMcpClient(server.url("/mcp").toString())
+        client.close()
+        val result = client.connect()
+        assertTrue(result is McpResult.Failure)
+    }
+
+    @Test
     fun `rejects non loopback mcp endpoints before sending requests`() {
         for (endpoint in listOf("https://example.com/mcp/rea", "http://192.168.1.5:8080/mcp/rea")) {
             val client = ReaMcpClient(endpoint)

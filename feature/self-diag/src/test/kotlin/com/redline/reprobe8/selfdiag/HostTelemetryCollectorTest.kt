@@ -175,6 +175,22 @@ class HostTelemetryCollectorTest {
     }
 
     @Test
+    fun `service checks derive health url from configured llm base url`() {
+        assertEquals(
+            "http://127.0.0.1:9090/health",
+            SelfDiagServiceChecks.inferenceHealthUrl("http://127.0.0.1:9090/v1"),
+        )
+        assertEquals(
+            "https://localhost:8443/health",
+            SelfDiagServiceChecks.inferenceHealthUrl("https://localhost:8443/v1/"),
+        )
+        assertEquals(
+            "http://127.0.0.1:8080/health",
+            SelfDiagServiceChecks.inferenceHealthUrl("   "),
+        )
+    }
+
+    @Test
     fun `extended diagnostics are included in report metrics findings and notes`() {
         val readiness = listOf(
             ReadinessCheck("Camera", CheckStatus.OK, "ready"),

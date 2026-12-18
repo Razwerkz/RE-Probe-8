@@ -20,6 +20,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
@@ -96,6 +97,7 @@ fun NetworkScreen(
     var hostInput by rememberSaveable { mutableStateOf("127.0.0.1") }
     var portInput by rememberSaveable { mutableStateOf("8080") }
     var urlInput by rememberSaveable { mutableStateOf("http://127.0.0.1:8080/health") }
+    var allowSelfSigned by rememberSaveable { mutableStateOf(false) }
 
     Column(
         modifier = modifier
@@ -173,7 +175,7 @@ fun NetworkScreen(
             onClick = {
                 withPermission {
                     val parsed = NetworkTargetParser.parseHostPort(
-                        text = "${hostInput.trim()}:${portInput.ifBlank { "80" }.trim()}",
+                        text = formatHostPortText(hostInput, portInput.ifBlank { "80" }.trim()),
                     )
                     parsed.fold(
                         onSuccess = { target ->
@@ -198,7 +200,7 @@ fun NetworkScreen(
                 onClick = {
                     withPermission {
                         val parsed = NetworkTargetParser.parseHostPort(
-                            text = "${hostInput.trim()}:${portInput.ifBlank { "80" }.trim()}",
+                            text = formatHostPortText(hostInput, portInput.ifBlank { "80" }.trim()),
                         )
                         parsed.fold(
                             onSuccess = { target ->
@@ -220,7 +222,7 @@ fun NetworkScreen(
                 onClick = {
                     withPermission {
                         val parsed = NetworkTargetParser.parseHostPort(
-                            text = "${hostInput.trim()}:${portInput.ifBlank { "443" }.trim()}",
+                            text = formatHostPortText(hostInput, portInput.ifBlank { "443" }.trim()),
                         )
                         parsed.fold(
                             onSuccess = { target ->
@@ -248,12 +250,25 @@ fun NetworkScreen(
             singleLine = true,
             label = { Text("HTTP(S) URL", style = MaterialTheme.typography.labelSmall) },
         )
+        Spacer(Modifier.height(4.dp))
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Checkbox(
+                checked = allowSelfSigned,
+                onCheckedChange = { allowSelfSigned = it },
+            )
+            Spacer(Modifier.width(6.dp))
+            Text(
+                text = "ALLOW SELF-SIGNED CERTIFICATES (INSPECTION ONLY)",
+                style = MaterialTheme.typography.labelSmall,
+                color = ReProbeColors.TextSecondary,
+            )
+        }
         Spacer(Modifier.height(8.dp))
         Button(
             enabled = !isProbing,
             onClick = {
                 withPermission {
-                    launchProbe { engine.probeHttpTls(urlInput) }
+                    launchProbe { engine.probeHttpTls(urlInput, allowSelfSigned = allowSelfSigned) }
                 }
             },
         ) {

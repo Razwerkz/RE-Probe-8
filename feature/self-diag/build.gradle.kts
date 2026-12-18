@@ -29,6 +29,7 @@ android {
 dependencies {
     implementation(project(":core:plugin-api"))
     implementation(project(":core:diagnostics"))
+    implementation(project(":core:llm"))
     implementation(project(":feature:network"))
 
     implementation(libs.androidx.activity.compose)

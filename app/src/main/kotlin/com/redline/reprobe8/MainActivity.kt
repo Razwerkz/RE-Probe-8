@@ -173,7 +173,7 @@ fun ReProbeApp(isUnfolded: Boolean) {
                     }
                 },
             ),
-            selfDiagPlugin = SelfDiagPlugin(),
+            selfDiagPlugin = SelfDiagPlugin(llmBaseUrlFlow = sharedBaseUrl),
             usbPlugin = UsbPlugin(),
             hackingPlugin = HackingPlugin(hackingClient),
             networkPlugin = NetworkPlugin(),

@@ -10,8 +10,10 @@ import android.location.LocationManager
 import android.os.Build
 import android.os.StatFs
 import android.os.SystemClock
+import com.redline.reprobe8.llm.DEFAULT_LLM_BASE_URL
 import com.redline.reprobe8.plugin.DeclaredPermissions
 import java.net.HttpURLConnection
+import java.net.URI
 import java.net.URL
 
 enum class CheckStatus { OK, WARN, FAIL }
@@ -174,13 +176,27 @@ class SelfDiagChecks(private val context: Context) {
 }
 
 object SelfDiagServiceChecks {
-    fun check(): List<String> = listOf(
-        checkHttp("Inference/REA loopback", 8080),
-        checkHttp("PC tether loopback", 8090),
+    fun check(llmBaseUrl: String = DEFAULT_LLM_BASE_URL): List<String> = listOf(
+        checkHttp("Inference/REA loopback", inferenceHealthUrl(llmBaseUrl)),
+        checkHttp("PC tether loopback", "http://127.0.0.1:8090/health"),
     )
 
-    private fun checkHttp(label: String, port: Int): String {
-        val url = "http://127.0.0.1:$port/health"
+    internal fun inferenceHealthUrl(llmBaseUrl: String): String {
+        val fallback = "http://127.0.0.1:8080/health"
+        val trimmed = llmBaseUrl.trim().trimEnd('/')
+        if (trimmed.isEmpty()) return fallback
+        return try {
+            val uri = URI(trimmed)
+            val scheme = uri.scheme?.lowercase()
+            if (scheme != "http" && scheme != "https") return fallback
+            val authority = uri.rawAuthority?.takeIf { it.isNotBlank() } ?: return fallback
+            "$scheme://$authority/health"
+        } catch (_: Exception) {
+            fallback
+        }
+    }
+
+    private fun checkHttp(label: String, url: String): String {
         return try {
             val connection = (URL(url).openConnection() as HttpURLConnection).apply {
                 connectTimeout = 1_500

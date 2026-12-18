@@ -52,6 +52,7 @@ import com.redline.reprobe8.rea.ReaMcpClient
 import java.io.IOException
 import java.io.InputStream
 import java.util.Locale
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -84,14 +85,17 @@ fun ReScreen(
             analysis = null
             truncated = false
             scope.launch {
-                runCatching {
-                    withContext(Dispatchers.IO) {
+                try {
+                    val (loadedAnalysis, wasTruncated) = withContext(Dispatchers.IO) {
                         val read = readLimited(context.contentResolver.openInputStream(uri), MAX_FILE_BYTES)
-                        val bytes = read.first
-                        analysis = ReEngine.analyze(bytes)
-                        truncated = read.second
+                        ReEngine.analyze(read.first) to read.second
                     }
-                }.onFailure { failure ->
+                    analysis = loadedAnalysis
+                    truncated = wasTruncated
+                    error = null
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (failure: Throwable) {
                     error = "READ FAILED // ${failure.message ?: failure::class.simpleName}"
                     analysis = null
                 }
@@ -112,7 +116,10 @@ fun ReScreen(
     DisposableEffect(Unit) {
         onDispose {
             latestReaClient?.let { client ->
-                CoroutineScope(SupervisorJob() + Dispatchers.IO).launch { client.disconnect() }
+                CoroutineScope(SupervisorJob() + Dispatchers.IO).launch {
+                    client.disconnect()
+                    client.close()
+                }
             }
         }
     }
@@ -125,7 +132,12 @@ fun ReScreen(
         val previous = reaClient
         val client = ReaMcpClient(reaEndpoint.trim())
         scope.launch {
-            previous?.let { old -> withContext(Dispatchers.IO) { old.disconnect() } }
+            previous?.let { old ->
+                withContext(Dispatchers.IO) {
+                    old.disconnect()
+                    old.close()
+                }
+            }
             reaClient = client
             val result = withContext(Dispatchers.IO) { client.connect() }
             when (result) {
@@ -134,6 +146,8 @@ fun ReScreen(
                     reaStatus = "CONNECTED · ${result.value.size} TOOLS"
                 }
                 is McpResult.Failure -> {
+                    reaClient = null
+                    client.close()
                     reaTools = emptyList()
                     reaStatus = "FAILED"
                     reaOutput = result.message.take(MAX_REA_OUTPUT_CHARS)
@@ -149,7 +163,11 @@ fun ReScreen(
         reaBusy = true
         reaStatus = "DISCONNECTING…"
         scope.launch {
-            val result = withContext(Dispatchers.IO) { client.disconnect() }
+            val result = withContext(Dispatchers.IO) {
+                val outcome = client.disconnect()
+                client.close()
+                outcome
+            }
             reaClient = null
             reaTools = emptyList()
             reaStatus = "NOT CONNECTED"
@@ -172,6 +190,7 @@ fun ReScreen(
             }
             if (result is McpResult.Failure && result.message.contains("session expired", ignoreCase = true)) {
                 reaClient = null
+                client.close()
                 reaTools = emptyList()
                 reaStatus = "SESSION EXPIRED · RECONNECT"
             }
@@ -382,7 +401,10 @@ fun ReScreen(
                 reaStatus = "NOT CONNECTED"
                 reaTools = emptyList()
                 reaClient?.let { old ->
-                    CoroutineScope(SupervisorJob() + Dispatchers.IO).launch { old.disconnect() }
+                    CoroutineScope(SupervisorJob() + Dispatchers.IO).launch {
+                        old.disconnect()
+                        old.close()
+                    }
                 }
                 reaClient = null
             },

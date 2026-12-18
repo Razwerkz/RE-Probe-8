@@ -23,7 +23,10 @@ import java.security.cert.X509Certificate
 import java.util.Locale
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
+import javax.net.ssl.HttpsURLConnection
+import javax.net.ssl.SNIHostName
 import javax.net.ssl.SSLContext
+import javax.net.ssl.SSLParameters
 import javax.net.ssl.SSLSocket
 import javax.net.ssl.TrustManagerFactory
 import javax.net.ssl.X509TrustManager
@@ -32,11 +35,76 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.OkHttpClient
 import okhttp3.Request
+
+internal fun isIpLiteral(host: String): Boolean {
+    val candidate = host.trim().removeSurrounding("[", "]")
+    if (candidate.isEmpty()) return false
+    if (candidate.contains(':')) return true
+    val parts = candidate.split('.')
+    if (parts.size != 4) return false
+    return parts.all { part ->
+        part.isNotEmpty() &&
+            part.length <= 3 &&
+            part.all(Char::isDigit) &&
+            part.toIntOrNull() in 0..255
+    }
+}
+
+internal fun tlsServerNameFor(host: String): SNIHostName? {
+    if (isIpLiteral(host)) return null
+    val candidate = host.trim().removeSurrounding("[", "]")
+    if (candidate.isEmpty()) return null
+    return runCatching { SNIHostName(candidate) }.getOrNull()
+}
+
+internal fun tlsAuthType(cipherSuite: String, publicKeyAlgorithm: String): String {
+    val cipher = cipherSuite.uppercase(Locale.US)
+    return when {
+        "ECDHE_ECDSA" in cipher -> "ECDHE_ECDSA"
+        "ECDHE_RSA" in cipher -> "ECDHE_RSA"
+        "DHE_RSA" in cipher -> "DHE_RSA"
+        "DHE_DSS" in cipher -> "DHE_DSS"
+        "ECDH_ECDSA" in cipher -> "ECDH_ECDSA"
+        "ECDH_RSA" in cipher -> "ECDH_RSA"
+        "_RSA_" in cipher -> "RSA"
+        else -> when (publicKeyAlgorithm.uppercase(Locale.US)) {
+            "EC", "ECDSA" -> "ECDHE_ECDSA"
+            "DSA" -> "DHE_DSS"
+            else -> "ECDHE_RSA"
+        }
+    }
+}
+
+private fun inspectionTrustManager(): X509TrustManager = object : X509TrustManager {
+    override fun checkClientTrusted(chain: Array<out X509Certificate>?, authType: String?) = Unit
+    override fun checkServerTrusted(chain: Array<out X509Certificate>?, authType: String?) = Unit
+    override fun getAcceptedIssuers(): Array<X509Certificate> = emptyArray()
+}
+
+internal fun buildHttpTlsClient(timeoutMs: Int, allowSelfSigned: Boolean): OkHttpClient {
+    val builder = OkHttpClient.Builder()
+        .connectTimeout(timeoutMs.toLong(), TimeUnit.MILLISECONDS)
+        .readTimeout(timeoutMs.toLong(), TimeUnit.MILLISECONDS)
+        .writeTimeout(timeoutMs.toLong(), TimeUnit.MILLISECONDS)
+        .callTimeout(timeoutMs.toLong(), TimeUnit.MILLISECONDS)
+        .followRedirects(false)
+    if (allowSelfSigned) {
+        val trustManager = inspectionTrustManager()
+        val sslContext = SSLContext.getInstance("TLS").apply {
+            init(null, arrayOf(trustManager), SecureRandom())
+        }
+        builder.sslSocketFactory(sslContext.socketFactory, trustManager)
+        builder.hostnameVerifier { _, _ -> true }
+    }
+    return builder.build()
+}
 
 class NetworkProbeEngine(private val context: Context) {
 
@@ -73,20 +141,18 @@ class NetworkProbeEngine(private val context: Context) {
             }
         }
 
-    suspend fun probeHttpTls(urlText: String, timeoutMs: Int = 4_000): ProbeResult =
+    suspend fun probeHttpTls(
+        urlText: String,
+        timeoutMs: Int = 4_000,
+        allowSelfSigned: Boolean = false,
+    ): ProbeResult =
         withContext(Dispatchers.IO) {
             if (!hasLocalNetworkPermission()) {
                 return@withContext ProbeResult.Failure("ACCESS_LOCAL_NETWORK permission is not granted.")
             }
             val url = urlText.trim().toHttpUrlOrNull()
                 ?: return@withContext ProbeResult.Failure("Enter a valid http:// or https:// URL.")
-            val client = OkHttpClient.Builder()
-                .connectTimeout(timeoutMs.toLong(), TimeUnit.MILLISECONDS)
-                .readTimeout(timeoutMs.toLong(), TimeUnit.MILLISECONDS)
-                .writeTimeout(timeoutMs.toLong(), TimeUnit.MILLISECONDS)
-                .callTimeout(timeoutMs.toLong(), TimeUnit.MILLISECONDS)
-                .followRedirects(false)
-                .build()
+            val client = buildHttpTlsClient(timeoutMs, allowSelfSigned)
             val request = Request.Builder()
                 .url(url)
                 .get()
@@ -201,18 +267,20 @@ class NetworkProbeEngine(private val context: Context) {
             if (!hasLocalNetworkPermission()) {
                 return@withContext ProbeResult.Failure("ACCESS_LOCAL_NETWORK permission is not granted.")
             }
-            val inspectionTrust = object : X509TrustManager {
-                override fun checkClientTrusted(chain: Array<out X509Certificate>?, authType: String?) = Unit
-                override fun checkServerTrusted(chain: Array<out X509Certificate>?, authType: String?) = Unit
-                override fun getAcceptedIssuers(): Array<X509Certificate> = emptyArray()
-            }
+            val targetHost = host.trim().removeSurrounding("[", "]")
             try {
                 val sslContext = SSLContext.getInstance("TLS")
-                sslContext.init(null, arrayOf(inspectionTrust), SecureRandom())
+                sslContext.init(null, arrayOf(inspectionTrustManager()), SecureRandom())
                 val socket = sslContext.socketFactory.createSocket() as SSLSocket
                 socket.use {
                     it.soTimeout = timeoutMs
-                    it.connect(InetSocketAddress(host, port), timeoutMs)
+                    val serverName = tlsServerNameFor(targetHost)
+                    if (serverName != null) {
+                        it.sslParameters = SSLParameters().apply {
+                            serverNames = listOf(serverName)
+                        }
+                    }
+                    it.connect(InetSocketAddress(targetHost, port), timeoutMs)
                     it.startHandshake()
                     val session = it.session
                     val certs = session.peerCertificates.filterIsInstance<X509Certificate>()
@@ -224,17 +292,25 @@ class NetworkProbeEngine(private val context: Context) {
                             factory.init(null as KeyStore?)
                             val manager = factory.trustManagers.filterIsInstance<X509TrustManager>().firstOrNull()
                                 ?: throw IllegalStateException("No system trust manager")
-                            manager.checkServerTrusted(certs.toTypedArray(), session.cipherSuite)
+                            val authType = tlsAuthType(session.cipherSuite, certs.first().publicKey.algorithm)
+                            manager.checkServerTrusted(certs.toTypedArray(), authType)
                             "System trust: OK"
                         }.getOrElse { error ->
                             "System trust: NO (${error.message ?: error::class.simpleName})"
                         }
+                    }
+                    val hostnameLine = try {
+                        val verified = HttpsURLConnection.getDefaultHostnameVerifier().verify(targetHost, session)
+                        if (verified) "Hostname: OK" else "Hostname: NO"
+                    } catch (error: Exception) {
+                        "Hostname: NO (${error.message ?: error::class.simpleName})"
                     }
                     val lines = mutableListOf(
                         "Target: $host:$port",
                         "Protocol: ${session.protocol}",
                         "Cipher: ${session.cipherSuite}",
                         trustLine,
+                        hostnameLine,
                     )
                     certs.forEachIndexed { index, cert ->
                         lines += TlsCertificateFormatter.format(cert, index + 1)
@@ -321,6 +397,7 @@ class NetworkProbeEngine(private val context: Context) {
         val completed = AtomicBoolean(false)
         val handler = Handler(Looper.getMainLooper())
         return suspendCancellableCoroutine { continuation ->
+            var finishRunnable: Runnable? = null
             val listener = object : NsdManager.DiscoveryListener {
                 override fun onDiscoveryStarted(regType: String) = Unit
 
@@ -340,6 +417,7 @@ class NetworkProbeEngine(private val context: Context) {
 
                 override fun onStartDiscoveryFailed(serviceType: String, errorCode: Int) {
                     if (completed.compareAndSet(false, true)) {
+                        finishRunnable?.let { handler.removeCallbacks(it) }
                         try {
                             nsdManager.stopServiceDiscovery(this)
                         } catch (_: Exception) {
@@ -378,9 +456,11 @@ class NetworkProbeEngine(private val context: Context) {
                     }
                 }
             }
+            finishRunnable = finish
             try {
                 nsdManager.discoverServices(serviceType, NsdManager.PROTOCOL_DNS_SD, listener)
             } catch (error: Exception) {
+                handler.removeCallbacks(finish)
                 if (completed.compareAndSet(false, true) && continuation.isActive) {
                     continuation.resume(
                         ProbeResult.Failure("mDNS discovery error: ${error.message ?: error::class.simpleName}"),
@@ -388,7 +468,9 @@ class NetworkProbeEngine(private val context: Context) {
                 }
                 return@suspendCancellableCoroutine
             }
-            handler.postDelayed(finish, timeoutMs)
+            if (!completed.get()) {
+                handler.postDelayed(finish, timeoutMs)
+            }
             continuation.invokeOnCancellation {
                 handler.removeCallbacks(finish)
                 if (completed.compareAndSet(false, true)) {
@@ -421,7 +503,8 @@ class NetworkProbeEngine(private val context: Context) {
                 socket.send(DatagramPacket(payload, payload.size, target, 1900))
                 val deadline = System.nanoTime() + timeoutMs * 1_000_000L
                 val responses = LinkedHashMap<String, SsdpResponse>()
-                while (System.nanoTime() < deadline) {
+                val coroutineContext = currentCoroutineContext()
+                while (coroutineContext.isActive && System.nanoTime() < deadline) {
                     val packet = DatagramPacket(ByteArray(2048), 2048)
                     try {
                         socket.receive(packet)
