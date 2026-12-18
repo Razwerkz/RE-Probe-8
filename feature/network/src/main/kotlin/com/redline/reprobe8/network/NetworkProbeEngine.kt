@@ -88,6 +88,16 @@ private fun inspectionTrustManager(): X509TrustManager = object : X509TrustManag
     override fun getAcceptedIssuers(): Array<X509Certificate> = emptyArray()
 }
 
+internal fun tlsVerificationNotice(scheme: String, allowSelfSigned: Boolean): String? =
+    if (allowSelfSigned && scheme.equals("https", ignoreCase = true)) {
+        "TLS verification: BYPASSED (self-signed inspection mode)"
+    } else {
+        null
+    }
+
+internal fun withTlsServerName(parameters: SSLParameters, serverName: SNIHostName): SSLParameters =
+    parameters.apply { serverNames = listOf(serverName) }
+
 internal fun buildHttpTlsClient(timeoutMs: Int, allowSelfSigned: Boolean): OkHttpClient {
     val builder = OkHttpClient.Builder()
         .connectTimeout(timeoutMs.toLong(), TimeUnit.MILLISECONDS)
@@ -162,7 +172,7 @@ class NetworkProbeEngine(private val context: Context) {
                 client.newCall(request).execute().use { response ->
                     val headers = listOf("server", "content-type", "content-length", "allow", "location")
                         .mapNotNull { name -> response.header(name)?.let { value -> name to value } }
-                    val lines = NetworkResponseFormatter.formatHttpResponse(
+                    val baseLines = NetworkResponseFormatter.formatHttpResponse(
                         url = url.toString(),
                         code = response.code,
                         message = response.message,
@@ -171,6 +181,9 @@ class NetworkProbeEngine(private val context: Context) {
                         handshake = response.handshake,
                         scheme = url.scheme,
                     )
+                    val lines = tlsVerificationNotice(url.scheme, allowSelfSigned)
+                        ?.let { baseLines + it }
+                        ?: baseLines
                     ProbeResult.Success("HTTP / TLS PROBE", lines)
                 }
             } catch (error: Exception) {
@@ -276,9 +289,7 @@ class NetworkProbeEngine(private val context: Context) {
                     it.soTimeout = timeoutMs
                     val serverName = tlsServerNameFor(targetHost)
                     if (serverName != null) {
-                        it.sslParameters = SSLParameters().apply {
-                            serverNames = listOf(serverName)
-                        }
+                        it.sslParameters = withTlsServerName(it.sslParameters, serverName)
                     }
                     it.connect(InetSocketAddress(targetHost, port), timeoutMs)
                     it.startHandshake()

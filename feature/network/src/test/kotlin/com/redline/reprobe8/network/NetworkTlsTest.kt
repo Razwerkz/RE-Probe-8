@@ -1,6 +1,8 @@
 package com.redline.reprobe8.network
 
 import java.io.IOException
+import javax.net.ssl.SNIHostName
+import javax.net.ssl.SSLParameters
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.mockwebserver.MockResponse
@@ -10,6 +12,7 @@ import okhttp3.tls.HeldCertificate
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Assert.fail
 import org.junit.Test
@@ -37,6 +40,31 @@ class NetworkTlsTest {
         )
         assertEquals("RSA", tlsAuthType("TLS_RSA_WITH_AES_128_CBC_SHA", "RSA"))
         assertEquals("ECDHE_ECDSA", tlsAuthType("TLS_AES_128_GCM_SHA256", "EC"))
+    }
+
+    @Test
+    fun `self signed self inspection notice is emitted only for opt in https`() {
+        assertEquals(
+            "TLS verification: BYPASSED (self-signed inspection mode)",
+            tlsVerificationNotice(scheme = "https", allowSelfSigned = true),
+        )
+        assertNull(tlsVerificationNotice(scheme = "https", allowSelfSigned = false))
+        assertNull(tlsVerificationNotice(scheme = "http", allowSelfSigned = true))
+    }
+
+    @Test
+    fun `tls server name application mutates and preserves existing ssl parameters`() {
+        val parameters = SSLParameters().apply {
+            endpointIdentificationAlgorithm = "HTTPS"
+            needClientAuth = true
+        }
+
+        val updated = withTlsServerName(parameters, SNIHostName("example.test"))
+
+        assertSame(parameters, updated)
+        assertEquals("HTTPS", updated.endpointIdentificationAlgorithm)
+        assertTrue(updated.needClientAuth)
+        assertEquals(listOf(SNIHostName("example.test")), updated.serverNames)
     }
 
     @Test
