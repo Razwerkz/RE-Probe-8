@@ -12,6 +12,8 @@ import com.redline.reprobe8.llm.LlmClientApi
 import com.redline.reprobe8.llm.LlmToolCall
 import com.redline.reprobe8.llm.toolRunBlockedReason
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 
 private const val MAX_AGENT_ROUNDS = 3
 private const val AGENT_MAX_TOKENS = 1024
@@ -75,6 +77,7 @@ class HackingAgent(
         var finalText = ""
 
         for (round in 1..MAX_AGENT_ROUNDS) {
+            currentCoroutineContext().ensureActive()
             if (session.status != EngagementStatus.APPROVED) {
                 val message = "Engagement is ${session.status.name.lowercase()}; stopping agent."
                 onLog(message)
@@ -132,6 +135,7 @@ class HackingAgent(
 
             var roundResultBudget = maxRoundToolResultChars
             for ((callIndex, call) in toolCalls.withIndex()) {
+                currentCoroutineContext().ensureActive()
                 val tool = toolbox.find(call.function.name)
                 val resultText = if (tool == null) {
                     val unknown = "Unknown tool '${call.function.name}'."
@@ -324,6 +328,7 @@ class HackingAgent(
         } catch (error: Exception) {
             "Tool failed: ${error.message ?: error::class.simpleName}"
         }
+        currentCoroutineContext().ensureActive()
         if (intentId != null && tool.spec.id != FINDING_RECORD_TOOL_ID) {
             toolbox.workspace.recordToolResult(intentId, tool.spec.id, args, result)
         }

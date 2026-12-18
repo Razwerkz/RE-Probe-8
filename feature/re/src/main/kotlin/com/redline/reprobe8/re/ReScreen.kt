@@ -55,6 +55,7 @@ import java.util.Locale
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -132,28 +133,41 @@ fun ReScreen(
         val previous = reaClient
         val client = ReaMcpClient(reaEndpoint.trim())
         scope.launch {
-            previous?.let { old ->
-                withContext(Dispatchers.IO) {
-                    old.disconnect()
-                    old.close()
+            try {
+                previous?.let { old ->
+                    withContext(Dispatchers.IO) {
+                        old.disconnect()
+                        old.close()
+                    }
                 }
-            }
-            reaClient = client
-            val result = withContext(Dispatchers.IO) { client.connect() }
-            when (result) {
-                is McpResult.Success -> {
-                    reaTools = result.value
-                    reaStatus = "CONNECTED · ${result.value.size} TOOLS"
+                reaClient = client
+                val result = withContext(Dispatchers.IO) { client.connect() }
+                when (result) {
+                    is McpResult.Success -> {
+                        reaTools = result.value
+                        reaStatus = "CONNECTED · ${result.value.size} TOOLS"
+                    }
+                    is McpResult.Failure -> {
+                        reaClient = null
+                        withContext(NonCancellable + Dispatchers.IO) {
+                            client.disconnect()
+                            client.close()
+                        }
+                        reaTools = emptyList()
+                        reaStatus = "FAILED"
+                        reaOutput = result.message.take(MAX_REA_OUTPUT_CHARS)
+                    }
                 }
-                is McpResult.Failure -> {
-                    reaClient = null
+            } catch (cancelled: CancellationException) {
+                if (reaClient === client) reaClient = null
+                withContext(NonCancellable + Dispatchers.IO) {
+                    client.disconnect()
                     client.close()
-                    reaTools = emptyList()
-                    reaStatus = "FAILED"
-                    reaOutput = result.message.take(MAX_REA_OUTPUT_CHARS)
                 }
+                throw cancelled
+            } finally {
+                reaBusy = false
             }
-            reaBusy = false
         }
     }
 

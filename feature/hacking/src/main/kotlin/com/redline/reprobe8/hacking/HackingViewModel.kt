@@ -19,8 +19,11 @@ import com.redline.reprobe8.llm.toolRunBlockedReason
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -103,6 +106,7 @@ class HackingViewModel(
         agentJob?.cancel()
         agentJob = null
         resolvePendingApproval(false)
+        approvalDeferred = null
         workspace.clear()
         _uiState.update {
             it.copy(
@@ -144,6 +148,7 @@ class HackingViewModel(
         agentJob?.cancel()
         agentJob = null
         resolvePendingApproval(false)
+        approvalDeferred = null
         workspace.clear()
         _uiState.update {
             it.copy(
@@ -189,48 +194,59 @@ class HackingViewModel(
                 agentError = null,
             )
         }
-        agentJob = viewModelScope.launch {
+        val job = viewModelScope.launch(start = CoroutineStart.LAZY) {
+            val self = coroutineContext[Job]
+            fun updateOwned(transform: (HackingUiState) -> HackingUiState) {
+                if (agentJob === self) _uiState.update(transform)
+            }
             try {
                 val result = agent.run(
                     session = activeSession,
                     objective = objective.trim(),
                     onLog = { line ->
-                        _uiState.update { it.copy(agentLogs = it.agentLogs + line) }
+                        updateOwned { it.copy(agentLogs = it.agentLogs + line) }
                     },
                     requestApproval = { request ->
+                        if (agentJob !== self) throw CancellationException("Agent run was superseded.")
                         val deferred = CompletableDeferred<Boolean>()
                         approvalDeferred = deferred
-                        _uiState.update { it.copy(pendingApproval = request) }
+                        updateOwned { it.copy(pendingApproval = request) }
                         try {
                             deferred.await()
                         } finally {
-                            if (approvalDeferred === deferred) approvalDeferred = null
-                            _uiState.update { state ->
-                                if (state.pendingApproval === request) {
-                                    state.copy(pendingApproval = null)
-                                } else {
-                                    state
+                            if (agentJob === self) {
+                                if (approvalDeferred === deferred) approvalDeferred = null
+                                _uiState.update { state ->
+                                    if (state.pendingApproval === request) {
+                                        state.copy(pendingApproval = null)
+                                    } else {
+                                        state
+                                    }
                                 }
                             }
                         }
                     },
                 )
-                _uiState.update { it.copy(agentResult = result) }
+                updateOwned { it.copy(agentResult = result) }
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (error: Exception) {
-                _uiState.update {
+                updateOwned {
                     it.copy(agentError = "Agent failed: ${error.message ?: error::class.simpleName}")
                 }
             } finally {
-                _uiState.update {
-                    it.copy(
-                        workspaceSnapshot = workspace.snapshot(),
-                        agentRunning = false,
-                    )
+                if (agentJob === self) {
+                    _uiState.update {
+                        it.copy(
+                            workspaceSnapshot = workspace.snapshot(),
+                            agentRunning = false,
+                        )
+                    }
                 }
             }
         }
+        agentJob = job
+        job.start()
         return true
     }
 
@@ -300,7 +316,11 @@ class HackingViewModel(
                 retestMessage = "Retesting ${request.finding.id}…",
             )
         }
-        agentJob = viewModelScope.launch {
+        val job = viewModelScope.launch(start = CoroutineStart.LAZY) {
+            val self = coroutineContext[Job]
+            fun updateOwned(transform: (HackingUiState) -> HackingUiState) {
+                if (agentJob === self) _uiState.update(transform)
+            }
             try {
                 val result = try {
                     candidate.tool.execute(candidate.arguments)
@@ -309,13 +329,15 @@ class HackingViewModel(
                 } catch (error: Exception) {
                     "Tool failed: ${error.message ?: error::class.simpleName}"
                 }
+                currentCoroutineContext().ensureActive()
+                if (agentJob !== self) throw CancellationException("Retest run was superseded.")
                 workspace.recordRetest(
                     findingId = request.finding.id,
                     toolId = candidate.tool.spec.id,
                     arguments = candidate.arguments,
                     result = result,
                 )
-                _uiState.update {
+                updateOwned {
                     it.copy(
                         workspaceSnapshot = workspace.snapshot(),
                         retestMessage = "Retest ${request.finding.id}: " +
@@ -324,10 +346,12 @@ class HackingViewModel(
                     )
                 }
             } catch (cancelled: CancellationException) {
-                _uiState.update { it.copy(agentRunning = false, retestMessage = null) }
+                updateOwned { it.copy(agentRunning = false, retestMessage = null) }
                 throw cancelled
             }
         }
+        agentJob = job
+        job.start()
     }
 
     companion object {

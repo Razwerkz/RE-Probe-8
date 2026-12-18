@@ -48,6 +48,7 @@ class ReaMcpClient private constructor(
     private var sessionId: String? = null
     private var protocolVersion: String = DEFAULT_PROTOCOL_VERSION
     private var initialized: Boolean = false
+    private var closed: Boolean = false
     private var nextId = 1
     private val json = Json {
         ignoreUnknownKeys = true
@@ -56,6 +57,7 @@ class ReaMcpClient private constructor(
 
     fun connect(): McpResult<List<McpTool>> {
         synchronized(lock) {
+            if (closed) return McpResult.Failure(CLIENT_CLOSED_ERROR)
             clearSession()
             nextId = 1
             val init = rpc(
@@ -93,6 +95,7 @@ class ReaMcpClient private constructor(
 
     fun listTools(): McpResult<List<McpTool>> {
         synchronized(lock) {
+            if (closed) return McpResult.Failure(CLIENT_CLOSED_ERROR)
             if (!initialized) {
                 return McpResult.Failure("REA bridge is not connected; connect first.")
             }
@@ -151,6 +154,7 @@ class ReaMcpClient private constructor(
 
     fun callTool(name: String, argumentsJson: String = "{}"): McpResult<String> {
         synchronized(lock) {
+            if (closed) return McpResult.Failure(CLIENT_CLOSED_ERROR)
             if (!initialized) {
                 return McpResult.Failure("REA bridge is not connected; connect first.")
             }
@@ -188,6 +192,7 @@ class ReaMcpClient private constructor(
     /** Ends the MCP session with DELETE /mcp and clears local session state. */
     fun disconnect(): McpResult<Unit> {
         synchronized(lock) {
+            if (closed) return McpResult.Failure(CLIENT_CLOSED_ERROR)
             val hadSession = initialized || sessionId != null
             if (!hadSession) return McpResult.Success(Unit)
             val url = loopbackUrlOrNull(endpointUrl)
@@ -221,8 +226,13 @@ class ReaMcpClient private constructor(
 
     /** Releases the session and shuts down the internally owned default HTTP client. */
     fun close() {
-        synchronized(lock) { clearSession() }
-        if (ownsHttpClient) {
+        val shouldShutdown = synchronized(lock) {
+            if (closed) return
+            closed = true
+            clearSession()
+            ownsHttpClient
+        }
+        if (shouldShutdown) {
             httpClient.dispatcher.executorService.shutdown()
             httpClient.connectionPool.evictAll()
         }
@@ -383,6 +393,7 @@ class ReaMcpClient private constructor(
         const val DEFAULT_PROTOCOL_VERSION = "2025-06-18"
         const val LOOPBACK_ENDPOINT_ERROR =
             "REA MCP endpoint must be a loopback URL (127.0.0.1, localhost or ::1)."
+        private const val CLIENT_CLOSED_ERROR = "REA client is closed."
         private const val MAX_LIST_PAGES = 50
         private val JSON_MEDIA = "application/json; charset=utf-8".toMediaType()
 

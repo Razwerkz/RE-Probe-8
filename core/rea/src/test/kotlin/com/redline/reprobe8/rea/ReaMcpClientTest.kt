@@ -3,10 +3,12 @@ package com.redline.reprobe8.rea
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
+import okhttp3.OkHttpClient
 import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
@@ -312,11 +314,31 @@ class ReaMcpClientTest {
     }
 
     @Test
-    fun `close shuts down the default okhttp client`() {
+    fun `close marks client closed and only shuts down owned http client`() {
         val client = ReaMcpClient(server.url("/mcp").toString())
         client.close()
+
         val result = client.connect()
         assertTrue(result is McpResult.Failure)
+        assertTrue(
+            "post-close calls should fail with a closed-client error",
+            (result as McpResult.Failure).message.contains("closed", ignoreCase = true),
+        )
+        val list = client.listTools()
+        assertTrue(list is McpResult.Failure)
+        assertTrue((list as McpResult.Failure).message.contains("closed", ignoreCase = true))
+
+        val injected = OkHttpClient.Builder().build()
+        try {
+            val external = ReaMcpClient(server.url("/mcp").toString(), injected)
+            external.close()
+            assertFalse(
+                "injected OkHttpClient must not be shut down by ReaMcpClient.close()",
+                injected.dispatcher.executorService.isShutdown,
+            )
+        } finally {
+            injected.dispatcher.executorService.shutdown()
+        }
     }
 
     @Test

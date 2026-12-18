@@ -18,10 +18,14 @@ import com.redline.reprobe8.llm.LlmProviderAvailability
 import com.redline.reprobe8.llm.LlmProviderInfo
 import com.redline.reprobe8.llm.LlmToolCall
 import com.redline.reprobe8.llm.ServerStatus
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.runTest
+import kotlinx.coroutines.withContext
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -129,6 +133,47 @@ class HackingAgentTest {
         ).forEach { toolId ->
             assertTrue("system prompt must mention $toolId", system.contains(toolId))
         }
+    }
+
+    @Test
+    fun `cancelled run does not record stale tool result after tool returns`() = runTest {
+        val workspace = EngagementWorkspace()
+        val started = CompletableDeferred<Unit>()
+        val release = CompletableDeferred<Unit>()
+        val slowTool = AgentTool(
+            spec = ProbeToolSpec(
+                id = "selfdiag.snapshot",
+                title = "Slow tool",
+                description = "test",
+                risk = ToolRisk.READ_ONLY,
+                availability = ToolAvailability.AVAILABLE,
+                requiredPermissions = emptyList(),
+                inputHint = "",
+            ),
+            schema = AgentToolbox.objectSchema(emptyMap()),
+            execute = {
+                started.complete(Unit)
+                withContext(NonCancellable) { release.await() }
+                "late-result"
+            },
+        )
+        val toolbox = AgentToolbox(listOf(slowTool), workspace)
+        val client = ScriptedClient(
+            ArrayDeque(listOf(listOf(toolCall("selfdiag.snapshot")))),
+        )
+        val agent = HackingAgent(client, toolbox)
+        val job = launch {
+            agent.run(approvedSession(), "cancel me", {}, { true })
+        }
+
+        started.await()
+        job.cancel()
+        release.complete(Unit)
+        job.join()
+
+        val snapshot = workspace.snapshot()
+        assertTrue("no fact should be recorded after cancellation", snapshot.facts.isEmpty())
+        assertTrue("no evidence should be recorded after cancellation", snapshot.evidence.isEmpty())
     }
 
     @Test

@@ -15,6 +15,7 @@ import com.redline.reprobe8.llm.LlmToolCall
 import com.redline.reprobe8.llm.ServerStatus
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.flow.flow
@@ -57,6 +58,15 @@ class HackingViewModelTest {
         override fun streamChat(request: ChatRequest): Flow<ChatStreamEvent> = flow {
             val events = script.removeFirstOrNull() ?: emptyList()
             events.forEach { emit(it) }
+        }
+    }
+
+    private class HangingClient : LlmClientApi {
+        override fun healthFlow(pollIntervalMs: Long): Flow<ServerStatus> = emptyFlow()
+        override suspend fun checkHealth(): ServerStatus = ServerStatus.ONLINE
+        override suspend fun fetchModels(): List<LlmModel> = emptyList()
+        override fun streamChat(request: ChatRequest): Flow<ChatStreamEvent> = flow {
+            awaitCancellation()
         }
     }
 
@@ -160,4 +170,39 @@ class HackingViewModelTest {
             assertNull(reset.agentResult)
             assertTrue(reset.workspaceSnapshot.goals.isEmpty())
         }
+
+    @Test
+    fun `cancelled agent run does not clobber newer run state`() = runTest(testDispatcher) {
+        val workspace = EngagementWorkspace()
+        val toolbox = AgentToolbox(listOf(snapshotTool(mutableListOf())), workspace)
+        val client = HangingClient()
+        val viewModel = HackingViewModel(
+            workspace = workspace,
+            toolbox = toolbox,
+            agent = HackingAgent(client, toolbox),
+            skillLoader = { SkillCatalog(emptyList()) },
+            ioDispatcher = testDispatcher,
+        )
+        runCurrent()
+
+        assertTrue(viewModel.createEngagement("127.0.0.1", "AUTH-1"))
+        assertTrue(viewModel.approveEngagement())
+        assertTrue(viewModel.runAgent("first"))
+        runCurrent()
+        assertTrue(viewModel.uiState.value.agentRunning)
+
+        viewModel.newEngagement()
+        assertTrue(viewModel.createEngagement("127.0.0.1", "AUTH-2"))
+        assertTrue(viewModel.approveEngagement())
+        assertTrue(viewModel.runAgent("second"))
+        runCurrent()
+
+        val state = viewModel.uiState.value
+        assertTrue("newer run must remain active after old job cleanup", state.agentRunning)
+        assertEquals("AUTH-2", state.session?.scope?.authorizationRef)
+        assertTrue(state.agentLogs.any { it.contains("second") })
+
+        viewModel.newEngagement()
+        runCurrent()
+    }
 }

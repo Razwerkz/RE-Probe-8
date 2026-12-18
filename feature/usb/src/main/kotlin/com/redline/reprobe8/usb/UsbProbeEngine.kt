@@ -2,6 +2,7 @@ package com.redline.reprobe8.usb
 
 import android.content.Context
 import android.content.pm.PackageManager
+import android.hardware.usb.UsbConfiguration
 import android.hardware.usb.UsbConstants
 import android.hardware.usb.UsbDevice
 import android.hardware.usb.UsbDeviceConnection
@@ -218,7 +219,8 @@ class UsbProbeEngine(private val context: Context) {
                     "Endpoint 0x${endpointAddress.toString(16).uppercase()} was not found on " +
                         "configuration $configurationId interface $interfaceId alt $alternateSetting.",
                 )
-            val (usbInterface, endpoint) = match
+            val usbInterface = match.usbInterface
+            val endpoint = match.endpoint
             val actualIn = endpoint.direction == UsbConstants.USB_DIR_IN
             if (actualIn != directionIn) {
                 return@probe ProbeResult.Failure("Endpoint direction does not match the transfer request.")
@@ -230,6 +232,16 @@ class UsbProbeEngine(private val context: Context) {
             }
             if (!directionIn && payload.isEmpty()) {
                 return@probe ProbeResult.Failure("Raw OUT payload is empty.")
+            }
+            val configurationSelected = try {
+                connection.setConfiguration(match.configuration)
+            } catch (_: Exception) {
+                false
+            }
+            if (!configurationSelected) {
+                return@probe ProbeResult.Failure(
+                    "Could not select configuration $configurationId for interface $interfaceId.",
+                )
             }
             if (!claim(connection, usbInterface)) {
                 return@probe ProbeResult.Failure("Could not claim interface ${usbInterface.id}.")
@@ -411,8 +423,9 @@ class UsbProbeEngine(private val context: Context) {
             -1
         } finally {
             if (cancelBeforeClose) {
-                val cancelResult = runCatching { request.cancel() }
-                if (cancelResult.isFailure) {
+                try {
+                    request.cancel()
+                } catch (_: Exception) {
                     // Request cancellation cleanup is best-effort.
                 }
             }
@@ -469,13 +482,19 @@ class UsbProbeEngine(private val context: Context) {
         return if (offset == length) result else null
     }
 
+    private data class EndpointMatch(
+        val configuration: UsbConfiguration,
+        val usbInterface: UsbInterface,
+        val endpoint: UsbEndpoint,
+    )
+
     private fun findEndpoint(
         device: UsbDevice,
         configurationId: Int,
         interfaceId: Int,
         alternateSetting: Int,
         endpointAddress: Int,
-    ): Pair<UsbInterface, UsbEndpoint>? {
+    ): EndpointMatch? {
         for (configurationIndex in 0 until device.configurationCount) {
             val configuration = runCatching { device.getConfiguration(configurationIndex) }.getOrNull() ?: continue
             if (configuration.id != configurationId) continue
@@ -484,7 +503,13 @@ class UsbProbeEngine(private val context: Context) {
                 if (usbInterface.id != interfaceId || usbInterface.alternateSetting != alternateSetting) continue
                 for (endpointIndex in 0 until usbInterface.endpointCount) {
                     val endpoint = runCatching { usbInterface.getEndpoint(endpointIndex) }.getOrNull() ?: continue
-                    if (endpoint.address == endpointAddress) return usbInterface to endpoint
+                    if (endpoint.address == endpointAddress) {
+                        return EndpointMatch(
+                            configuration = configuration,
+                            usbInterface = usbInterface,
+                            endpoint = endpoint,
+                        )
+                    }
                 }
             }
         }
