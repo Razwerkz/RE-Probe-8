@@ -4,7 +4,7 @@ enum class CameraMode(val label: String, val description: String) {
     VIEWFINDER("VIEWFINDER", "Camera viewfinder with zoom and torch."),
     OCR_BARCODE("OCR / BARCODE", "On-device text and barcode recognition."),
     LOW_LIGHT("NV LOW LIGHT", "Max exposure compensation boost; torch is a separate control."),
-    WIFI_AR("WIFI AR", "Auto-pin connected Wi-Fi RSSI and latency every 10 s at the viewfinder."),
+    WIFI_AR("WIFI AR", "Distance-triggered Wi-Fi survey pins with 2D minimap, LOD cards, AR torch, and export."),
 }
 
 enum class CameraLens(val label: String) {

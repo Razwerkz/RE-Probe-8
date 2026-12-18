@@ -9,12 +9,44 @@ import org.junit.Test
 class WifiArPinPolicyTest {
 
     @Test
-    fun `samples on the first opportunity and every ten seconds after`() {
-        assertTrue(WifiArPinPolicy.isSampleDue(lastSampleNs = 0L, nowNs = 123L))
-        val last = 5_000_000_000L
-        assertFalse(WifiArPinPolicy.isSampleDue(last, last + WifiArPinPolicy.SAMPLE_INTERVAL_NANOS - 1))
-        assertTrue(WifiArPinPolicy.isSampleDue(last, last + WifiArPinPolicy.SAMPLE_INTERVAL_NANOS))
-        assertTrue(WifiArPinPolicy.isSampleDue(last, last + WifiArPinPolicy.SAMPLE_INTERVAL_NANOS * 2))
+    fun `first pose triggers a pin and subsequent pins require one meter walked`() {
+        val origin = ArWorldPoint(0f, 0f, 0f)
+        assertTrue(WifiArPinPolicy.isDistanceTriggered(lastRecordedPin = null, currentPose = origin))
+        assertFalse(
+            WifiArPinPolicy.isDistanceTriggered(
+                lastRecordedPin = origin,
+                currentPose = ArWorldPoint(0.99f, 0f, 0f),
+            ),
+        )
+        assertTrue(
+            WifiArPinPolicy.isDistanceTriggered(
+                lastRecordedPin = origin,
+                currentPose = ArWorldPoint(1.0f, 0f, 0f),
+            ),
+        )
+        assertTrue(
+            WifiArPinPolicy.isDistanceTriggered(
+                lastRecordedPin = origin,
+                currentPose = ArWorldPoint(0f, 0f, -1.1f),
+            ),
+        )
+        assertFalse(
+            WifiArPinPolicy.isDistanceTriggered(
+                lastRecordedPin = origin,
+                currentPose = ArWorldPoint(0f, 0.8f, 0.2f),
+            ),
+        )
+    }
+
+    @Test
+    fun `pin placement uses phone pose with a downward offset`() {
+        assertEquals(
+            ArWorldPoint(x = 1.2f, y = 1.15f, z = -2.3f),
+            WifiArPinPolicy.pinPlacementFromPhonePose(ArWorldPoint(1.2f, 1.5f, -2.3f)),
+        )
+        assertEquals(40, WifiArPinPolicy.MAX_PINS)
+        assertEquals(1.0f, WifiArPinPolicy.DISTANCE_TRIGGER_METERS, 0.0001f)
+        assertEquals(-0.35f, WifiArPinPolicy.PHONE_POSE_OFFSET_Y, 0.0001f)
     }
 
     @Test

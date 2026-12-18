@@ -1,7 +1,9 @@
 package com.redline.reprobe8.camera
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class WifiSignalModelsTest {
@@ -27,7 +29,6 @@ class WifiSignalModelsTest {
         assertEquals(1, WifiSignalAr.signalLevel(-80))
         assertEquals(0, WifiSignalAr.signalLevel(-81))
         assertEquals(0, WifiSignalAr.signalLevel(-120))
-
     }
 
     @Test
@@ -56,13 +57,19 @@ class WifiSignalModelsTest {
     }
 
     @Test
-    fun `connected wifi status converts to a frozen pin snapshot`() {
+    fun `connected wifi status converts to a frozen pin snapshot with telemetry`() {
         val status = ConnectedWifiStatus(
             ssid = "Razwerkz Corporation",
             bssid = "28:74:f5:43:51:f8",
             rssi = -42,
             frequencyMhz = 5200,
             latencyMs = 14L,
+            txLinkSpeedMbps = 866,
+            rxLinkSpeedMbps = 780,
+            wifiStandard = "Wi-Fi 6",
+            channelWidthMhz = 80,
+            isRoamPoint = true,
+            rttDistanceMm = 2_450,
         )
         val snapshot = status.toPinSnapshot()
         assertEquals(
@@ -72,8 +79,34 @@ class WifiSignalModelsTest {
                 rssi = -42,
                 frequencyMhz = 5200,
                 latencyMs = 14L,
+                txLinkSpeedMbps = 866,
+                rxLinkSpeedMbps = 780,
+                wifiStandard = "Wi-Fi 6",
+                channelWidthMhz = 80,
+                isRoamPoint = true,
+                rttDistanceMm = 2_450,
             ),
             snapshot,
         )
+    }
+
+    @Test
+    fun `wifi standard labels identify 5 6 6E and 7`() {
+        assertEquals("Wi-Fi 5", WifiSignalAr.wifiStandardLabel(standard = 5, frequencyMhz = 5180))
+        assertEquals("Wi-Fi 6", WifiSignalAr.wifiStandardLabel(standard = 6, frequencyMhz = 5180))
+        assertEquals("Wi-Fi 6E", WifiSignalAr.wifiStandardLabel(standard = 6, frequencyMhz = 5955))
+        assertEquals("Wi-Fi 7", WifiSignalAr.wifiStandardLabel(standard = 8, frequencyMhz = 5955))
+        assertEquals("Wi-Fi 4", WifiSignalAr.wifiStandardLabel(standard = 4, frequencyMhz = 2437))
+        assertEquals("Unknown", WifiSignalAr.wifiStandardLabel(standard = 0, frequencyMhz = 5180))
+    }
+
+    @Test
+    fun `roam point is true only when bssid changes between known networks`() {
+        assertFalse(WifiSignalAr.isRoamPoint(previousBssid = null, currentBssid = "aa:bb:cc:dd:ee:01"))
+        assertFalse(WifiSignalAr.isRoamPoint("unknown", "aa:bb:cc:dd:ee:01"))
+        assertFalse(WifiSignalAr.isRoamPoint("aa:bb:cc:dd:ee:01", "AA:BB:CC:DD:EE:01"))
+        assertTrue(WifiSignalAr.isRoamPoint("aa:bb:cc:dd:ee:01", "aa:bb:cc:dd:ee:02"))
+        assertFalse(WifiSignalAr.isRoamPoint("aa:bb:cc:dd:ee:01", "unknown"))
+        assertFalse(WifiSignalAr.isRoamPoint("aa:bb:cc:dd:ee:01", ""))
     }
 }

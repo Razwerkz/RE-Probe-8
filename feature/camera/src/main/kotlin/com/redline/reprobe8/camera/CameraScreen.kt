@@ -75,6 +75,7 @@ import com.google.mlkit.vision.common.InputImage
 import com.google.mlkit.vision.text.TextRecognizer
 import com.google.mlkit.vision.text.TextRecognition
 import com.google.mlkit.vision.text.latin.TextRecognizerOptions
+import com.redline.reprobe8.plugin.CaptureRelay
 import com.redline.reprobe8.plugin.DeclaredPermissions
 import com.redline.reprobe8.plugin.theme.ReProbeColors
 import com.redline.reprobe8.plugin.ui.ProbeChoiceChip
@@ -165,6 +166,10 @@ fun CameraScreen(
     var connectedWifi by remember { mutableStateOf<ConnectedWifiStatus?>(null) }
     var wifiMessage by remember { mutableStateOf<String?>(null) }
     var clearArPinsNonce by remember { mutableIntStateOf(0) }
+    var dropPinNonce by remember { mutableIntStateOf(0) }
+    var arTorchOn by rememberSaveable { mutableStateOf(false) }
+    var surveyPins by remember { mutableStateOf<List<WifiArSurveyPin>>(emptyList()) }
+    var surveyMessage by remember { mutableStateOf<String?>(null) }
     var cameraXReleased by remember { mutableStateOf(false) }
 
     val locationLauncher = rememberLauncherForActivityResult(
@@ -515,7 +520,7 @@ fun CameraScreen(
         }
         Spacer(Modifier.height(8.dp))
         Text(
-            text = "Aim at an area to auto-pin its Wi-Fi signal snapshot every 10 seconds; nearby pins update in place. Preview, OCR/barcode and ARCore run on-device; no frames are saved or uploaded.",
+            text = "WIFI AR auto-pins a Wi-Fi signal snapshot at your ARCore phone pose after each 1 m walked (40 pins max, nearby pins within 2 ft update in place). Preview, OCR/barcode and ARCore run on-device; no frames are saved or uploaded.",
             style = MaterialTheme.typography.bodySmall,
             color = ReProbeColors.TextSecondary,
         )
@@ -544,7 +549,13 @@ fun CameraScreen(
                         val next = CameraTuning.stateAfterModeSwitch(candidate, torchOn, lowLightBoost)
                         torchOn = next.torchOn
                         lowLightBoost = next.lowLightBoost
-                        if (candidate == CameraMode.WIFI_AR) lens = CameraLens.BACK
+                        if (candidate == CameraMode.WIFI_AR) {
+                            lens = CameraLens.BACK
+                        } else {
+                            arTorchOn = false
+                            surveyPins = emptyList()
+                            surveyMessage = null
+                        }
                         status = null
                         clearReadings()
                     },
@@ -581,6 +592,9 @@ fun CameraScreen(
                     WifiArView(
                         wifiStatus = connectedWifi,
                         clearPinsNonce = clearArPinsNonce,
+                        dropPinNonce = dropPinNonce,
+                        arTorchEnabled = arTorchOn,
+                        onSurveyPinsChanged = { pins -> surveyPins = pins },
                         modifier = Modifier.fillMaxSize(),
                     )
                 }
@@ -657,8 +671,36 @@ fun CameraScreen(
             onGrantLocalNetwork = {
                 localNetworkLauncher.launch(DeclaredPermissions.ACCESS_LOCAL_NETWORK)
             },
-            onClearPins = { clearArPinsNonce++ },
+            onClearPins = {
+                clearArPinsNonce++
+                surveyPins = emptyList()
+                surveyMessage = null
+            },
             onSendToInference = onSendToInference,
+            arTorchOn = arTorchOn,
+            onToggleArTorch = { arTorchOn = !arTorchOn },
+            surveyPinCount = surveyPins.size,
+            surveyMessage = surveyMessage,
+            onDropPin = { dropPinNonce++ },
+            onSaveSurvey = {
+                val report = buildWifiArSurveyReport(surveyPins, System.currentTimeMillis())
+                val saved = CaptureRelay.saveText(
+                    mode = "CAMERA",
+                    title = "Wi-Fi AR survey · ${surveyPins.size} pins",
+                    text = report.toCompactPromptJson(),
+                    mimeType = "application/json",
+                    tags = listOf("wifi-ar", "survey"),
+                )
+                surveyMessage = if (saved != null) {
+                    "SURVEY SAVED TO LOCKER"
+                } else {
+                    "LOCKER UNAVAILABLE"
+                }
+            },
+            onSendSurveyToInference = {
+                val report = buildWifiArSurveyReport(surveyPins, System.currentTimeMillis())
+                onSendToInference(report.toCompactPromptJson())
+            },
         )
 
         Spacer(Modifier.height(14.dp))
@@ -771,6 +813,13 @@ private fun CameraModeControls(
     onGrantLocalNetwork: () -> Unit,
     onClearPins: () -> Unit,
     onSendToInference: (String) -> Unit,
+    arTorchOn: Boolean = false,
+    onToggleArTorch: () -> Unit = {},
+    surveyPinCount: Int = 0,
+    surveyMessage: String? = null,
+    onDropPin: () -> Unit = {},
+    onSaveSurvey: () -> Unit = {},
+    onSendSurveyToInference: () -> Unit = {},
 ) {
     when (mode) {
         CameraMode.VIEWFINDER -> {
@@ -856,9 +905,9 @@ private fun CameraModeControls(
         }
 
         CameraMode.WIFI_AR -> {
-            ProbeSectionTitle("WIFI AR AUTO PINS", wifiStatus?.ssid ?: "CONNECTED WI-FI")
+            ProbeSectionTitle("WIFI AR SURVEY", "${pinsDetail(surveyPinCount)} · ${wifiStatus?.ssid ?: "CONNECTED WI-FI"}")
             Text(
-                text = "Stand in the area you want to measure and point the crosshair at it. The HERE readout shows the connected Wi-Fi signal at your current position. A snapshot pin is added automatically every 10 seconds; if the aim point is within 2 feet of an existing pin, that pin updates instead. Walk to another area and repeat.",
+                text = "Walk with the phone; a pin records the connected Wi-Fi snapshot at your ARCore phone pose after each 1 m walked (40 pins max). Pins within 2 ft merge in place, DROP PIN places one manually, compact RSSI pills expand near the crosshair or when tapped, and the 2D minimap tracks walk path and BSSID roams. AR TORCH keeps visual SLAM tracking alive in dim rooms.",
                 style = MaterialTheme.typography.labelSmall,
                 color = ReProbeColors.TextSecondary,
             )
@@ -873,6 +922,20 @@ private fun CameraModeControls(
                     style = MaterialTheme.typography.labelSmall,
                     color = wifiSignalColor(wifiStatus.rssi),
                 )
+                val telemetry = buildList {
+                    if (wifiStatus.wifiStandard != "Unknown") add(wifiStatus.wifiStandard)
+                    if (wifiStatus.channelWidthMhz > 0) add("${wifiStatus.channelWidthMhz} MHz")
+                    if (wifiStatus.txLinkSpeedMbps > 0) add("TX ${wifiStatus.txLinkSpeedMbps} Mbps")
+                    if (wifiStatus.rxLinkSpeedMbps > 0) add("RX ${wifiStatus.rxLinkSpeedMbps} Mbps")
+                    wifiStatus.rttDistanceMm?.let { add("RTT $it mm") }
+                }
+                if (telemetry.isNotEmpty()) {
+                    Text(
+                        text = telemetry.joinToString(" · "),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = ReProbeColors.TextSecondary,
+                    )
+                }
             } else if (wifiMessage != null) {
                 Text(
                     text = wifiMessage,
@@ -896,11 +959,62 @@ private fun CameraModeControls(
                 }
             }
             Spacer(Modifier.height(4.dp))
-            TextButton(onClick = onClearPins) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Button(
+                    onClick = onDropPin,
+                    enabled = wifiStatus != null,
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                ) {
+                    Text("DROP PIN", style = MaterialTheme.typography.labelSmall, color = Color.White)
+                }
+                ProbeChoiceChip(
+                    text = if (arTorchOn) "AR TORCH ON" else "AR TORCH OFF",
+                    selected = arTorchOn,
+                    onClick = onToggleArTorch,
+                )
+                TextButton(onClick = onClearPins) {
+                    Text(
+                        text = "CLEAR PINS",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = ReProbeColors.Crimson,
+                    )
+                }
+            }
+            Spacer(Modifier.height(4.dp))
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Button(
+                    onClick = onSaveSurvey,
+                    enabled = surveyPinCount > 0,
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                ) {
+                    Text("SAVE SURVEY", style = MaterialTheme.typography.labelSmall, color = Color.White)
+                }
+                Button(
+                    onClick = onSendSurveyToInference,
+                    enabled = surveyPinCount > 0,
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                ) {
+                    Text("SEND TO INFERENCE", style = MaterialTheme.typography.labelSmall, color = Color.White)
+                }
+            }
+            surveyMessage?.let { message ->
+                Spacer(Modifier.height(3.dp))
                 Text(
-                    text = "CLEAR PINS",
+                    text = message,
                     style = MaterialTheme.typography.labelSmall,
-                    color = ReProbeColors.Crimson,
+                    color = ReProbeColors.Warning,
                 )
             }
         }
@@ -993,6 +1107,9 @@ private fun ResultPanel(lines: List<String>) {
         }
     }
 }
+
+private fun pinsDetail(count: Int): String =
+    "$count PIN${if (count == 1) "" else "S"}"
 
 private inline fun safely(block: () -> Unit) {
     try {

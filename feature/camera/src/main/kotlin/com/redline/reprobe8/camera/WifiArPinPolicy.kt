@@ -9,18 +9,34 @@ data class ArWorldPoint(
 )
 
 object WifiArPinPolicy {
-    const val SAMPLE_INTERVAL_SECONDS = 10
-    const val SAMPLE_INTERVAL_NANOS = SAMPLE_INTERVAL_SECONDS * 1_000_000_000L
+    const val DISTANCE_TRIGGER_METERS = 1.0f
     const val MERGE_RADIUS_METERS = 0.6096f // 2 feet.
+    const val MAX_PINS = 40
+    const val PHONE_POSE_OFFSET_Y = -0.35f
 
-    fun isSampleDue(lastSampleNs: Long, nowNs: Long): Boolean =
-        lastSampleNs == 0L || nowNs - lastSampleNs >= SAMPLE_INTERVAL_NANOS
+    fun isDistanceTriggered(
+        lastRecordedPin: ArWorldPoint?,
+        currentPose: ArWorldPoint,
+    ): Boolean = lastRecordedPin == null ||
+        horizontalDistanceMeters(lastRecordedPin, currentPose) >= DISTANCE_TRIGGER_METERS
+
+    fun pinPlacementFromPhonePose(pose: ArWorldPoint): ArWorldPoint = ArWorldPoint(
+        x = pose.x,
+        y = pose.y + PHONE_POSE_OFFSET_Y,
+        z = pose.z,
+    )
 
     fun distanceMeters(a: ArWorldPoint, b: ArWorldPoint): Float {
         val dx = a.x - b.x
         val dy = a.y - b.y
         val dz = a.z - b.z
         return sqrt(dx * dx + dy * dy + dz * dz)
+    }
+
+    fun horizontalDistanceMeters(a: ArWorldPoint, b: ArWorldPoint): Float {
+        val dx = a.x - b.x
+        val dz = a.z - b.z
+        return sqrt(dx * dx + dz * dz)
     }
 
     fun nearestPinWithin(
