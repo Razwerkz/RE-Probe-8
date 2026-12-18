@@ -245,14 +245,23 @@ class EngagementWorkspace {
                 .toSet()
         }
         val normalizedLocation = location?.trim()?.lowercase()?.takeIf { it.isNotEmpty() }
-        val matched = evidence.filter { record ->
-            record.id in currentGoalEvidenceIds ||
-                (
-                    normalizedLocation != null &&
-                        record.target?.trim()?.lowercase() == normalizedLocation
-                    )
+        val currentGoalEvidence = evidence.filter { it.id in currentGoalEvidenceIds }
+        val matchesLocation: (EvidenceRecord) -> Boolean = { record ->
+            normalizedLocation != null &&
+                record.target?.trim()?.lowercase() == normalizedLocation
         }
-        return Result.success(matched.ifEmpty { listOfNotNull(evidence.lastOrNull()) })
+        val selected = when {
+            normalizedLocation != null -> {
+                currentGoalEvidence.filter(matchesLocation).ifEmpty {
+                    evidence.filter(matchesLocation).ifEmpty {
+                        currentGoalEvidence.ifEmpty { listOfNotNull(evidence.lastOrNull()) }
+                    }
+                }
+            }
+
+            else -> currentGoalEvidence.ifEmpty { listOfNotNull(evidence.lastOrNull()) }
+        }
+        return Result.success(selected)
     }
 
     private fun newEvidence(

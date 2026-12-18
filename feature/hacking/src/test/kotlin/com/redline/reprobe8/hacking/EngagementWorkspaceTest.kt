@@ -150,11 +150,10 @@ class EngagementWorkspaceTest {
         val locationFinding = workspace.recordFinding(
             title = "Location finding",
             severityInput = "LOW",
-            severityRationale = "Location match plus current goal.",
+            severityRationale = "Location match across goals.",
             location = "127.0.0.1",
         ).getOrThrow()
-        assertTrue(locationFinding.evidence.containsAll(listOf(evidence1, evidence2)))
-        assertEquals(2, locationFinding.evidence.size)
+        assertEquals(listOf(evidence1), locationFinding.evidence)
 
         val fallbackWorkspace = EngagementWorkspace()
         fallbackWorkspace.recordEvidence(
@@ -174,6 +173,50 @@ class EngagementWorkspaceTest {
             location = "192.168.1.99",
         ).getOrThrow()
         assertEquals(listOf(latest), fallbackFinding.evidence)
+    }
+
+    @Test
+    fun `findings for one target do not attach another target evidence in the same goal`() {
+        val workspace = EngagementWorkspace()
+        val goal = workspace.beginRun("Scan two targets")
+        val intentA = workspace.startIntent(
+            goal.id,
+            "net.tcp_probe",
+            "TCP probe A",
+            "10.0.0.1",
+            mapOf("host" to "10.0.0.1"),
+        )
+        workspace.recordToolResult(
+            intentA.id,
+            "net.tcp_probe",
+            mapOf("host" to "10.0.0.1"),
+            "TCP 10.0.0.1 reachable",
+        )
+        val intentB = workspace.startIntent(
+            goal.id,
+            "net.http_probe",
+            "HTTP probe B",
+            "10.0.0.2",
+            mapOf("host" to "10.0.0.2"),
+        )
+        val evidenceB = workspace.recordToolResult(
+            intentB.id,
+            "net.http_probe",
+            mapOf("host" to "10.0.0.2"),
+            "HTTP 200",
+        )!!.evidence
+
+        val finding = workspace.recordFinding(
+            title = "Target B finding",
+            severityInput = "HIGH",
+            severityRationale = "Evidence from target B only.",
+            location = "10.0.0.2",
+        ).getOrThrow()
+
+        assertEquals(listOf(evidenceB), finding.evidence)
+        val coverage = workspace.coverage(listOf("10.0.0.1", "10.0.0.2"))
+        assertEquals(0, coverage.targets.first { it.target == "10.0.0.1" }.findingCount)
+        assertEquals(1, coverage.targets.first { it.target == "10.0.0.2" }.findingCount)
     }
 
     @Test
